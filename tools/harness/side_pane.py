@@ -4,7 +4,8 @@ From the sidebar row's 「…」: the page's own document is refused there, anot
 pane beside the page (the page keeps its 480 and the pane its 320 least widths). Typing in the
 pane goes nowhere, and E (as 开始编辑 would) moves its document to the page, the page's taking
 its place in the pane. The pane's document deleted, the pane goes with it; the page keeps its
-own. Build with --release --features devtools. FDL_BIN selects another build.
+own. A folder page keeps the pane beside it, that walking the folders does not take it
+away. Build with --release --features devtools. FDL_BIN selects another build.
 """
 import json
 import os
@@ -74,6 +75,18 @@ shot side-cite
 # typing in the pane goes nowhere (the pane keeps focus from the mention click); E moves
 # Beta to the page, Alpha takes its place there
 type zzz
+# a folder page keeps the pane beside it: walking the folders does not take it away
+row lib
+wait 800
+beside Beta
+split
+shot side-folder
+row Alpha
+wait 800
+showing Alpha
+beside Beta
+# E moves Beta to the page, Alpha takes its place there
+click 600 380
 wait 300
 key e
 wait 600
@@ -101,10 +114,12 @@ subprocess.run([sys.executable, str(here / "run.py"), str(script), str(source), 
 log = (run / "log").read_text(errors="replace")
 besides = [m.group(1) for m in re.finditer(r"devtools: beside \"?([^\"\n]*)\"?", log)]
 splits = [m.group(1) for m in re.finditer(r"devtools: split (.+)", log)]
-assert besides == ["none", "Beta", "Gamma", "Beta", "Beta", "Alpha", "none"], f"beside: {besides}; see {run / 'log'}"
-assert len(splits) == 2 and splits[1] == "none", f"splits: {splits}; see {run / 'log'}"
-page, pane = (float(n) for n in splits[0].split())
-assert page >= 480. and pane >= 320., f"split {page} / {pane} leaves a least width behind"
+assert besides == ["none", "Beta", "Gamma", "Beta", "Beta", "Beta", "Beta", "Alpha", "none"], f"beside: {besides}; see {run / 'log'}"
+assert len(splits) == 3 and splits[2] == "none", f"splits: {splits}; see {run / 'log'}"
+for n, both in enumerate(splits[:2]):
+    page, pane = (float(w) for w in both.split())
+    assert page >= 480. and pane >= 320., f"split {n}: {page} / {pane} leaves a least width behind"
+page, pane = (float(w) for w in splits[0].split())
 
 left = subprocess.run(["pgrep", "-fl", "quiet_md"], capture_output=True, text=True).stdout
 assert str(run / "lib") not in left and str(script) not in left, f"still running: {left}"

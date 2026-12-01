@@ -2249,7 +2249,21 @@ impl Render for Workspace {
                 }
             }
             View::Default => self.render_empty(cx),
-            View::Folder => self.render_folder(window, cx),
+            // A pane shown 在右侧打开 stands beside a folder's page as beside a document's
+            // (`side_split`): walking the folders keeps the pane, not hidden.
+            View::Folder => {
+                let (split, beside) = match self.side_split(window) {
+                    Some((page_w, _)) => (Some(page_w), self.render_side(cx)),
+                    None => (None, None),
+                };
+                match split {
+                    Some(page_w) => div().relative().flex_1().min_w_0().h_full().flex()
+                        .child(div().h_full().flex_none().w(px(page_w)).child(self.render_folder(window, cx)))
+                        .children(beside)
+                        .into_any_element(),
+                    None => self.render_folder(window, cx),
+                }
+            }
             View::Trash => self.render_trash(cx),
             View::Settings => self.render_settings(cx),
         };

@@ -4,8 +4,9 @@
 //! write to its file, and leaves with its document. A link followed in the pane opens there;
 //! opened on the page, the pane's document takes the page's document's place there (E, 开始编辑
 //! and 移到左侧 do the same). A link to the page's own document opens on the page; a 数据库,
-//! a 画板 or a page not a document never shows there. Not remembered, like 专注模式: kept but
-//! hidden in 专注模式 and where the window is too narrow for both. See
+//! a 画板 or a page not a document never shows there. The pane stands beside a folder's page as
+//! beside a document's, that walking the folders does not take it away. Not remembered, like
+//! 专注模式: kept but hidden in 专注模式 and where the window is too narrow for both. See
 //! docs/design/SIDE_PANE.md.
 use crate::app::{DOC_MIN_W, HEADER_ACTIONS_GAP, HEADER_H, Workspace, View};
 use crate::editor::view::{Editor, EditorEvent};
@@ -117,9 +118,9 @@ impl Workspace {
         });
         self.side = Some(Side { id, editor, drag: false, _watch: Self::watch_side(cx), _sub: sub });
         if keys && let Some(ed) = self.side_editor() { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
-        // Only where the pane shows at all (`side_split` is None here for the view and 专注模式
-        // too, and the window is not to move for a pane kept but hidden).
-        if self.view == View::Doc && !self.focus_mode.on() && self.side_split(window).is_none() && !window.is_fullscreen() && !cfg!(target_family = "wasm") {
+        // Only where the pane shows at all (`side_split` is None here for the views without it
+        // and 专注模式 too, and the window is not to move for a pane kept but hidden).
+        if matches!(self.view, View::Doc | View::Folder) && !self.focus_mode.on() && self.side_split(window).is_none() && !window.is_fullscreen() && !cfg!(target_family = "wasm") {
             let vs = window.viewport_size();
             window.resize(size(px(DOC_MIN_W + MIN_W + if self.sidebar_open { self.sidebar_w(window) } else { 0. }), vs.height));
         }
@@ -168,11 +169,11 @@ impl Workspace {
         f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }
     }
 
-    /// The note split (page, pane) while the pane is shown: not off the page's view, in 专注模式,
-    /// or where the window is too narrow for both (kept, as the sidebar is kept).
+    /// The note split (page, pane) while the pane is shown: not off a document's or a folder's
+    /// page, in 专注模式, or where the window is too narrow for both (kept, as the sidebar is kept).
     pub(crate) fn side_split(&self, window: &Window) -> Option<(f32, f32)> {
         self.side.as_ref()?;
-        if self.view != View::Doc || self.focus_mode.on() { return None }
+        if !matches!(self.view, View::Doc | View::Folder) || self.focus_mode.on() { return None }
         let note = self.note_w(window);
         split(note, self.side_width.unwrap_or(note * SHARE))
     }
@@ -182,7 +183,7 @@ impl Workspace {
     /// Where the window is too narrow for both, the pane alone gives way — it reports 0, that
     /// the sidebar does not go for a pane that is not shown.
     pub(crate) fn side_need(&self, window: &Window) -> f32 {
-        if self.side.is_none() || self.view != View::Doc || self.focus_mode.on() { return 0. }
+        if self.side.is_none() || !matches!(self.view, View::Doc | View::Folder) || self.focus_mode.on() { return 0. }
         let note = self.note_w(window);
         split(note, self.side_width.unwrap_or(note * SHARE)).map_or(0., |(_, side)| side)
     }
