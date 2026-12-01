@@ -3,8 +3,10 @@
 //! its document is read from disk as a preview's is, follows what other programs and windows
 //! write to its file, and leaves with its document. A link followed in the pane opens there;
 //! opened on the page, the pane's document takes the page's document's place there (E, 开始编辑
-//! and 移到左侧 do the same). Not remembered, like 专注模式: kept but hidden in 专注模式 and
-//! where the window is too narrow for both. See docs/design/SIDE_PANE.md.
+//! and 移到左侧 do the same). A link to the page's own document opens on the page; a 数据库,
+//! a 画板 or a page not a document never shows there. Not remembered, like 专注模式: kept but
+//! hidden in 专注模式 and where the window is too narrow for both. See
+//! docs/design/SIDE_PANE.md.
 use crate::app::{DOC_MIN_W, HEADER_ACTIONS_GAP, HEADER_H, Workspace, View};
 use crate::editor::view::{Editor, EditorEvent};
 use crate::settings::display_title;
@@ -73,11 +75,13 @@ impl Workspace {
     /// both is widened, as opening the sidebar widens it.
     pub fn open_side(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<bool> {
         let id = self.side_doc(id)?;
+        // The page's own document: the pane is for another one. Callers that come from the
+        // pane's links open it on the page instead (`side_link`).
+        if self.current.as_ref().is_some_and(|c| self.store.same_file(c, &id)) { return None }
         if self.store.cloud_only(&id).is_some() { return None }
-        let keys = self.side_in_keys(window, cx);
-        self.drop_side(cx);
         // Not `load_for_edit`: that sets the save baseline, and a later change written by another
-        // program would then be taken as already seen by an editor of this file.
+        // program would then be taken as already seen by an editor of this file. Read before the
+        // pane shown gives way: a file that cannot be read leaves the pane as it was.
         let doc = match self.store.load(&id) {
             Ok(d) => d,
             Err(e) => {
@@ -86,6 +90,8 @@ impl Workspace {
                 return Some(false);
             }
         };
+        let keys = self.side_in_keys(window, cx);
+        self.drop_side(cx);
         let meta = self.entries.iter().find(|e| e.id == id).map(|e| e.meta.clone());
         let top = self.store.scroll_top(&id);
         let editor = cx.new(|cx| {
@@ -111,7 +117,9 @@ impl Workspace {
         });
         self.side = Some(Side { id, editor, drag: false, _watch: Self::watch_side(cx), _sub: sub });
         if keys && let Some(ed) = self.side_editor() { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
-        if self.side_split(window).is_none() && !window.is_fullscreen() && !cfg!(target_family = "wasm") {
+        // Only where the pane shows at all (`side_split` is None here for the view and 专注模式
+        // too, and the window is not to move for a pane kept but hidden).
+        if self.view == View::Doc && !self.focus_mode.on() && self.side_split(window).is_none() && !window.is_fullscreen() && !cfg!(target_family = "wasm") {
             let vs = window.viewport_size();
             window.resize(size(px(DOC_MIN_W + MIN_W + if self.sidebar_open { self.sidebar_w(window) } else { 0. }), vs.height));
         }
@@ -171,10 +179,12 @@ impl Workspace {
 
     /// What the pane takes of the window beside the page and the sidebar (0 while it is not
     /// shown): opening the sidebar keeps room for both, or widens the window, as for the page.
+    /// Where the window is too narrow for both, the pane alone gives way — it reports 0, that
+    /// the sidebar does not go for a pane that is not shown.
     pub(crate) fn side_need(&self, window: &Window) -> f32 {
         if self.side.is_none() || self.view != View::Doc || self.focus_mode.on() { return 0. }
         let note = self.note_w(window);
-        split(note, self.side_width.unwrap_or(note * SHARE)).map_or(MIN_W, |(_, side)| side)
+        split(note, self.side_width.unwrap_or(note * SHARE)).map_or(0., |(_, side)| side)
     }
 
     /// The pane beside a page `page_w` wide: the edge that drags it, then a header of its own
@@ -303,7 +313,7 @@ impl Workspace {
             EditorEvent::Mode(false) => self.side_to_main(window, cx),
             EditorEvent::OpenDoc(id) => self.side_link(id, None, window, cx),
             EditorEvent::OpenDocAt(id, block) => self.side_link(id, Some(*block), window, cx),
-            EditorEvent::OpenRelative(url) => self.open_relative(url, window, cx),
+            EditorEvent::OpenRelative(url) => self.open_relative_side(url, window, cx),
             EditorEvent::OpenFile(path) => self.open_in_own_window(path, window, cx),
             EditorEvent::Search(q) => {
                 self.open_search(window, cx);
@@ -324,14 +334,16 @@ impl Workspace {
     }
 
     /// A link followed in the pane (to the `block` of a page, when it is one): a document opens
-    /// there, anything else on the page.
+    /// there, anything else on the page. The page's own document opens on the page (`open_side`
+    /// refuses it) — where a link into it goes.
     fn side_link(&mut self, id: &str, block: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         // The document already there: only where a link into it goes.
         if self.side.as_ref().is_some_and(|s| self.store.same_file(&s.id, id)) { return self.side_scroll(block, cx) }
         match self.open_side(id, window, cx) {
             Some(true) => self.side_scroll(block, cx),
+            // It could not be read: the pane is as it was; nothing to go to.
             Some(false) => {}
-            None => self.open(id, window, cx),
+            None => self.open_at(id, block.unwrap_or(0), window, cx),
         }
     }
 

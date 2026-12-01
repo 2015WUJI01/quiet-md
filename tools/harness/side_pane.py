@@ -16,7 +16,7 @@ import tempfile
 
 here = Path(__file__).resolve().parent
 work = Path(tempfile.mkdtemp(prefix="quiet-side-pane-"))
-ids = ["aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"]
+ids = ["aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002", "aaaaaaaa-0000-0000-0000-000000000003"]
 source = work / "source"
 (source / "docs").mkdir(parents=True)
 (source / "index.json").write_text(json.dumps({i: {"created": 1, "modified": 1, "opened": 1 + n} for n, i in enumerate(ids)}))
@@ -24,8 +24,12 @@ source = work / "source"
     "theme": "craft", "appearance": "light", "english": True, "seen_version": "0.1.10",
     "auto_update": False, "quick_hotkey": False, "remote_images": False,
 }))
-for i, title in zip(ids, ["Alpha", "Beta"]):
-    (source / "docs" / (i + ".xml")).write_text(f"<title>{title}</title>\n<p>{title} body</p>\n")
+for i, title in zip(ids, ["Alpha", "Beta", "Gamma"]):
+    # The old layout migrates to files named by title (Alpha.xml …), which is what a
+    # mention's href is written against.
+    body = ('<p>See <cite type="doc" href="Gamma.xml" file-type="docx">the Gamma notes</cite></p>\n'
+            '<p>and <cite type="doc" href="Alpha.xml" file-type="docx">the Alpha document in full</cite></p>\n') if title == "Beta" else ""
+    (source / "docs" / (i + ".xml")).write_text(f"<title>{title}</title>\n{body}<p>{title} body</p>\n")
 
 steps = """resize 1200 760
 wait 1500
@@ -48,9 +52,27 @@ wait 800
 beside Beta
 split
 shot side-open
-# typing in the pane goes nowhere; E moves Beta to the page, Alpha takes its place there
-click 900 380
-wait 300
+# a mention in the pane to a third document opens it in the pane: clicks really land on
+# the pane's links, and its links are followed inside the pane
+click 960 190
+wait 500
+showing Alpha
+beside Gamma
+shot side-gamma
+# back to Beta: a mention there to the page's own document (Alpha) is refused by the pane
+# and opens on the page — the page is still Alpha and the pane still Beta
+rrow Beta
+wait 400
+row Open to the right
+wait 800
+beside Beta
+click 955 225
+wait 500
+showing Alpha
+beside Beta
+shot side-cite
+# typing in the pane goes nowhere (the pane keeps focus from the mention click); E moves
+# Beta to the page, Alpha takes its place there
 type zzz
 wait 300
 key e
@@ -79,7 +101,7 @@ subprocess.run([sys.executable, str(here / "run.py"), str(script), str(source), 
 log = (run / "log").read_text(errors="replace")
 besides = [m.group(1) for m in re.finditer(r"devtools: beside \"?([^\"\n]*)\"?", log)]
 splits = [m.group(1) for m in re.finditer(r"devtools: split (.+)", log)]
-assert besides == ["none", "Beta", "Alpha", "none"], f"beside: {besides}; see {run / 'log'}"
+assert besides == ["none", "Beta", "Gamma", "Beta", "Beta", "Alpha", "none"], f"beside: {besides}; see {run / 'log'}"
 assert len(splits) == 2 and splits[1] == "none", f"splits: {splits}; see {run / 'log'}"
 page, pane = (float(n) for n in splits[0].split())
 assert page >= 480. and pane >= 320., f"split {page} / {pane} leaves a least width behind"
