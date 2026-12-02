@@ -2329,6 +2329,24 @@ impl Render for Workspace {
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
         let history = self.render_history(cx);
+        // The mouse's back / forward side buttons: the same 后退 / 前进 as the
+        // 前往 menu and ⌘[ / ⌘]. A window listener rather than a mouse handler
+        // on the root, whose `is_hovered` a child over the pointer (the board's
+        // canvas, a toolbar) would hide: the buttons work wherever the pointer
+        // is, over a page or a board alike. `dir_for` leaves every other button
+        // alone, so plain clicks are untouched. A fixed input, as in a browser:
+        // the keys stay customizable in Settings.
+        let nav_mouse = canvas(|_, _, _| {}, {
+            let view = cx.entity().downgrade();
+            move |_, _, window, _| {
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && let Some(dir) = crate::nav_history::dir_for(ev.button) {
+                        let _ = view.update(cx, |w, cx| w.go(dir, window, cx));
+                    }
+                });
+            }
+        }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some(), window, cx);
         let confirm = self.render_confirm(cx);
@@ -2561,6 +2579,7 @@ impl Render for Workspace {
             }))
             .children(sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s }))
             .child(note)
+            .child(nav_mouse)
             .children(resize)
             // 专注模式: the caption buttons come and go with the top strip
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
