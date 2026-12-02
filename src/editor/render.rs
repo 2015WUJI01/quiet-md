@@ -1666,7 +1666,7 @@ impl Editor {
     /// Draws the caret over the page: a glide toward the new rect (光标平滑移动),
     /// breathing opacity at rest (光标呼吸闪烁), or both. Runs in the root canvas's
     /// paint, after every block has drawn, and is clipped to the page viewport.
-    fn paint_caret_overlay(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    fn paint_caret_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let smooth = crate::settings::smooth_caret();
         let breathe = crate::settings::caret_breathing();
         if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
@@ -1726,7 +1726,7 @@ impl Editor {
             match wake {
                 None => { self.caret_wake = None; window.request_animation_frame(); }
                 Some(ms) => {
-                    self.caret_wake = Some(_cx.spawn_in(window, async move |this, cx| {
+                    self.caret_wake = Some(cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs_f32(ms / 1000.)).await;
                         this.update(cx, |_, cx| cx.notify()).ok();
                     }));

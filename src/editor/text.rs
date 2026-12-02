@@ -1394,7 +1394,7 @@ impl Element for RichTextElement {
                 layout.position_for(c)
             };
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
-            let font_h = px(self.spec.size * 1.18);
+            let font_h = layout.caret_h;
             let top = p.y + (lh - font_h) / 2.;
             window.paint_quad(fill(Bounds::new(point(p.x, top), size(px(2.), font_h)), Theme::caret()).corner_radii(px(1.)));
         }
