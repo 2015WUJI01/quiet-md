@@ -283,6 +283,7 @@ fn node_table_to_block(nt: &NodeTable) -> Block {
         col_widths,
         header_rows: usize::from(norm.header_row),
         header_col: norm.header_col,
+        caption: None,
         rows,
     };
     table.repair();
