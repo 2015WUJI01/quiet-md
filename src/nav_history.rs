@@ -14,6 +14,17 @@ const MAX: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dir { Back, Forward }
 
+/// The direction a navigation mouse button stands for: the back / forward side
+/// buttons, as a browser treats them. Any other button (a click, the wheel's
+/// middle) means nothing to the history.
+pub fn dir_for(button: MouseButton) -> Option<Dir> {
+    match button {
+        MouseButton::Navigate(NavigationDirection::Back) => Some(Dir::Back),
+        MouseButton::Navigate(NavigationDirection::Forward) => Some(Dir::Forward),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub struct NavHistory {
     back: Vec<String>,
@@ -89,7 +100,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dir, NavHistory};
+    use super::{dir_for, Dir, NavHistory};
 
     fn all(_: &str) -> bool { true }
 
@@ -159,5 +170,13 @@ mod tests {
         let mut n = 0;
         while let Some(id) = h.target(Dir::Back, all) { h.visit(&id); n += 1; }
         assert_eq!(n, super::MAX);
+    }
+
+    #[test]
+    fn side_buttons_mean_back_and_forward() {
+        use gpui::{MouseButton, NavigationDirection};
+        assert_eq!(dir_for(MouseButton::Navigate(NavigationDirection::Back)), Some(Dir::Back));
+        assert_eq!(dir_for(MouseButton::Navigate(NavigationDirection::Forward)), Some(Dir::Forward));
+        for b in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] { assert_eq!(dir_for(b), None); }
     }
 }

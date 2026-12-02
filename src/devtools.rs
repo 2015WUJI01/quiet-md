@@ -3,6 +3,7 @@
 //! (default /tmp). One step per line:
 //!   wait <ms> | key <keystroke> | type <text> | move x y | click x y |
 //!   dclick x y | rclick x y | drag x1 y1 x2 y2 | shot <name> | burst <name> n |
+//!   nav back | nav forward (a mouse's back / forward side button) |
 //!   mods shift|cmd|alt|ctrl… (held for the mouse steps after it; `mods none` lets go) |
 //!   mark <text> (IME composition) | commit <text> | nkey <letter> (a real
 //!   key press through AppKit, so the active input method sees it) |
@@ -1199,6 +1200,23 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 );
                 window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers, click_count: 1 }), cx);
             }
+        }
+        // `nav back` / `nav forward`: a navigation (side) button, as a mouse
+        // sends it. A synthesized NSEvent cannot carry buttons 3/4, so feed the
+        // press to GPUI directly, as `rclick` does for the right button. The
+        // pointer first moves to the window's middle, so the root is hovered.
+        "nav" => {
+            let button = match rest.trim() {
+                "back" => MouseButton::Navigate(NavigationDirection::Back),
+                "forward" => MouseButton::Navigate(NavigationDirection::Forward),
+                other => { eprintln!("devtools: nav: {other:?} is neither back nor forward"); return }
+            };
+            let size = window.window_bounds().get_bounds().size;
+            let position = point(size.width * 0.5, size.height * 0.5);
+            let modifiers = Modifiers::default();
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
         }
         "key" => {
             for k in rest.split_whitespace() {
