@@ -39,6 +39,9 @@ pub struct TextLayout {
     pub lines: Vec<(usize, WrappedLine)>,
     pub rows: Vec<Row>,
     pub line_height: Pixels,
+    /// Drawn caret height (the font's ascent + descent plus a little), as the
+    /// inline caret is painted; the smooth-caret overlay reuses it.
+    pub caret_h: Pixels,
     /// Laid out as code (monospace).
     pub mono: bool,
     /// Equations: byte offset and window bounds of the view (the clickable,
@@ -366,6 +369,9 @@ pub struct RichTextElement {
     pub marked: Option<Range<usize>>,
     pub cache: LayoutCache,
     pub show_caret: bool,
+    /// 光标平滑移动 / 光标呼吸闪烁: the caret is drawn by the page-wide overlay
+    /// instead (interpolated, and breathing), so this element draws none.
+    pub overlay_caret: bool,
     /// Vim outside Insert: the caret covers the character under it.
     pub block_caret: bool,
     /// Vim 整行可视 (`V`): selected rows fill the block's width.
@@ -1190,7 +1196,7 @@ impl Element for RichTextElement {
                 y += h;
             }
         }
-        let mut layout = TextLayout { bounds: Bounds::new(text_origin, bounds.size), lines: p.lines, rows, line_height: lh, mono: self.spec.mono, eqs: vec![], buttons: vec![] };
+        let mut layout = TextLayout { bounds: Bounds::new(text_origin, bounds.size), lines: p.lines, rows, line_height: lh, caret_h: px(self.spec.size * 1.18), mono: self.spec.mono, eqs: vec![], buttons: vec![] };
         let mut placed = vec![];
         for e in p.eqs {
             let ri = layout.row_for(e.ix);
@@ -1372,6 +1378,7 @@ impl Element for RichTextElement {
         }
         if self.show_caret
             && !self.block_caret
+            && !self.overlay_caret
             && let Some(c) = self.caret
         {
             let p = if self.text.is_empty() {

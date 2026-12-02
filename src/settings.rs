@@ -22,6 +22,8 @@ static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
+static SMOOTH_CARET: AtomicBool = AtomicBool::new(false);
+static CARET_BREATHING: AtomicBool = AtomicBool::new(false);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
@@ -54,6 +56,14 @@ pub fn motion_high() -> bool { MOTION_HIGH.load(Ordering::Relaxed) }
 pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
+/// Screenshot comparisons (`tools/harness/compare.py`) want a steady caret.
+pub fn noblink() -> bool { std::env::var_os("FDL_NOBLINK").is_some() }
+/// 光标平滑移动: the caret glides to its new place instead of jumping. Off under
+/// 克制 motion (the 动画 master switch) and under `FDL_NOBLINK`, so a screenshot
+/// comparison never catches the caret mid-glide.
+pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && motion_high() && !noblink() }
+/// 光标呼吸闪烁: the idle caret fades in and out instead of hard-blinking. Same gates.
+pub fn caret_breathing() -> bool { CARET_BREATHING.load(Ordering::Relaxed) && motion_high() && !noblink() }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
 /// `localized_format!` for a given language: `zh` / `en` build the two
 /// originals; other languages refill their translation of `template`.
@@ -200,6 +210,12 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
+    /// 光标平滑移动 (smooth caret): the caret glides to its new place; needs 丰富 motion. Off by default.
+    #[serde(default)]
+    pub smooth_caret: bool,
+    /// 光标呼吸闪烁: the idle caret breathes instead of hard-blinking. Off by default.
+    #[serde(default)]
+    pub caret_breathing: bool,
 }
 
 /// A week between asks to move the library to real folders.
@@ -238,7 +254,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, smooth_caret: false, caret_breathing: false }
     }
 }
 
@@ -319,6 +335,8 @@ fn apply(p: Preferences) {
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
+    SMOOTH_CARET.store(p.smooth_caret, Ordering::Relaxed);
+    CARET_BREATHING.store(p.caret_breathing, Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
     VIM_IME.store(p.vim_ime, Ordering::Relaxed);
     // Before the themes are read (startup) the base comes from `feishu`.
@@ -1603,7 +1621,26 @@ impl Workspace {
             ].into_iter().chain((p.vim && !cfg!(target_os = "linux")).then(|| {
                 row(tr("自动切换输入法", "Switch input method automatically"), desc(tr("离开插入模式时切到英文输入，回到插入模式时切回来。", "Switches to English input outside Insert mode and back when you insert.")),
                     switch("pref-vim-ime", p.vim_ime).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim_ime = !p.vim_ime, cx)))).into_any_element()
-            })).collect()))
+            })).chain({
+                // 光标平滑移动 / 光标呼吸闪烁: both need 丰富 motion; under 克制 they are
+                // greyed out (never "on but with no effect"), with the reason in the note.
+                let mh = motion_high();
+                let why = tr("（「外观 › 动画」为「克制」时不可用：先选「丰富」。）", " (Unavailable while Appearance › Animation is Low: choose High first.)");
+                let smooth = tr("移动光标时，光标平滑地滑到新位置，而不是瞬间跳过去。", "When the caret moves, it glides to its new place instead of jumping.");
+                let breathe = tr("光标静止时缓慢明暗渐变，而不是直接闪烁。", "When the caret is still, it fades in and out slowly instead of blinking.");
+                let smooth_desc: SharedString = if mh { smooth.into() } else { format!("{smooth}{why}").into() };
+                let breathe_desc: SharedString = if mh { breathe.into() } else { format!("{breathe}{why}").into() };
+                let mut c1 = div().id("pref-smooth-caret").flex_none().flex().items_center();
+                if mh { c1 = c1.cursor_pointer().on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smooth_caret = !p.smooth_caret, cx))); }
+                let mut c2 = div().id("pref-breathing-caret").flex_none().flex().items_center();
+                if mh { c2 = c2.cursor_pointer().on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.caret_breathing = !p.caret_breathing, cx))); }
+                vec![
+                    row(tr("光标平滑移动", "Smooth caret movement"), Some(smooth_desc),
+                        c1.child(Switch::new(p.smooth_caret && mh).keyed("pref-smooth-caret").disabled(!mh))).into_any_element(),
+                    row(tr("光标呼吸闪烁", "Breathing caret"), Some(breathe_desc),
+                        c2.child(Switch::new(p.caret_breathing && mh).keyed("pref-breathing-caret").disabled(!mh))).into_any_element(),
+                ].into_iter()
+            }).collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.
