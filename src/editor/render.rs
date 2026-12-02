@@ -1670,6 +1670,9 @@ impl Editor {
         let breathe = crate::settings::caret_breathing();
         if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
             self.caret_glide = None;
+            // While an IME composes, the inline caret follows the pre-edit text; track it so the
+            // commit glides from the end of the pre-edit text, not from where the composition began.
+            if self.marked.is_some() && let Some(t) = self.caret_target_rect() { self.caret_drawn = Some((t, 1.)); }
             return;
         }
         let Some(target) = self.caret_target_rect() else { self.caret_glide = None; return };
