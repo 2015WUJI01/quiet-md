@@ -117,6 +117,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
         BlockKind::Column { ratio } => ratio.to_bits().hash(h),
         BlockKind::File(f) => (&f.src, &f.name, f.view).hash(h),
         BlockKind::Board(bd) => bd.height.to_bits().hash(h),
+        BlockKind::MindMap(mm) => mm.fingerprint().hash(h),
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
@@ -252,6 +253,21 @@ impl R<'_> {
         let bm = core.in_block_mode() || self.ghost;
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
+        if self.ed.embedded_card || self.ed.mindmap_cloze {
+            spec.cloze_underline = true;
+        }
+        if self.ed.embedded_card {
+            if spec.mono {
+                spec.size = (spec.size * 0.88).max(11.5);
+                spec.line_height = (spec.line_height * 0.88).max(16.5);
+            } else if spec.size > theme::body_size() + 1. {
+                spec.size = (spec.size * 0.72).clamp(13.5, 17.5);
+                spec.line_height = (spec.line_height * 0.72).clamp(19.0, 24.0);
+            } else {
+                spec.size = (spec.size * 0.86).max(12.0);
+                spec.line_height = (spec.line_height * 0.86).max(18.0);
+            }
+        }
         // Vim's Visual covers the character under the caret, and the caret stays shown in it.
         let visual = !bm && self.ed.vim_in_visual();
         let selection = if bm { None } else if visual { self.ed.vim_visual_range_in(id, &self.units) } else if sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
@@ -354,8 +370,9 @@ impl R<'_> {
             }
             // Nested rows are drawn here rather than by `render_item`, so the
             // 版本历史 tint has to be applied on this wrapper.
+            let gap_eff = if self.ed.embedded_card { (gap * 0.5).max(2.) } else { gap };
             let el = div()
-                .mt(px(gap))
+                .mt(px(gap_eff))
                 .when_some(self.ed.mark_fill(list[i].id), |d, fill| d.rounded(px(3.)).bg(fill))
                 .child(self.block(&list[i], list, i, Env { root: false, ..env }, cx));
             col = col.child(Shift::wrap(el, flow.and_then(|f| self.ed.drawn_shift(f, i, list[i].id))));
@@ -452,6 +469,7 @@ impl R<'_> {
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::MindMap(mm) => self.mindmap_block(b, mm, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
@@ -778,7 +796,7 @@ impl R<'_> {
         let g = SharedString::from(format!("code-{}", id.0));
         let st = theme::style();
         let (code_size, code_line, radius) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")), st.num("pre.radius"));
-        let gutter_w = if st.flag("pre.numbers") { GUTTER_W } else { 0. };
+        let gutter_w = if !self.ed.embedded_card && st.flag("pre.numbers") { GUTTER_W } else { 0. };
         // SF Mono 13 on a 20pt line.
         let spec = TextSpec {
             size: code_size,
@@ -791,6 +809,7 @@ impl R<'_> {
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            cloze_underline: false,
             doc_font: true,
             font: None,
             italic: false,
@@ -944,7 +963,68 @@ impl R<'_> {
             Theme::code_border()
         };
         // The code block: #FBFBFB in a 1pt rim, radius 6, a #F8F8F8 line-number
-        // gutter split off by a hairline.
+        // gutter split off by a hairline. Inside an embedded MindMap card, omit the
+        // bulky 32px header bar & fold gutter so edit height matches browse mode 1:1.
+        if self.ed.embedded_card {
+            let lang_lbl = SharedString::from(lang.to_string());
+            return div()
+                .relative()
+                .group(g.clone())
+                .rounded(px(radius))
+                .border_1()
+                .border_color(border)
+                .when(!menu_on, |d| d.bg(Theme::code_bg()))
+                .child(
+                    div()
+                        .pt(px(7.))
+                        .pb(px(7.))
+                        .px(px(10.))
+                        .flex()
+                        .child(self.code_column(id, wrap, el, 6.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .opacity(0.)
+                        .group_hover(g.clone(), |s| s.opacity(1.))
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(Theme::code_bg())
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_caption())
+                                .child(lang_lbl),
+                        )
+                        .child(
+                            div()
+                                .id(("code-copy-mini", id.0))
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(Theme::code_bg())
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_caption())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::fill_hover_strong()))
+                                .child(crate::settings::tr("复制", "Copy"))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
         div()
             .relative()
             .group(g.clone())
@@ -1203,11 +1283,13 @@ impl Editor {
         self.items_key = Some(frame_key);
         self.heading_orders = core::heading_orders(&self.core.doc.blocks);
         let orders = &self.heading_orders;
+        let compact_card = self.embedded_card;
         #[allow(clippy::too_many_arguments)]
-        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
+        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, compact_card: bool, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
             for (n, (ix, gap)) in visible_with_gaps(list, TOP).into_iter().enumerate() {
                 // A nested column starts 8px below its parent (`children_of`).
-                let gap = gap + if n == 0 { lead } else { 0. };
+                let raw_gap = gap + if n == 0 { lead } else { 0. };
+                let gap = if compact_card { (raw_gap * 0.5).round() } else { raw_gap };
                 path.push(ix);
                 let mut h = FxHasher::default();
                 seed.hash(&mut h);
@@ -1217,12 +1299,12 @@ impl Editor {
                 items.push(Item::Block { path: path.clone(), gap });
                 keys.push(h.finish());
                 if flattens(&list[ix]) {
-                    rows(&list[ix].children, orders, path, 8., seed, items, keys);
+                    rows(&list[ix].children, orders, path, if compact_card { 4. } else { 8. }, seed, compact_card, items, keys);
                 }
                 path.pop();
             }
         }
-        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys);
+        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, compact_card, &mut items, &mut keys);
         items.push(Item::Below);
         keys.push(links);
         for (id, nonce) in nonces {
@@ -1302,6 +1384,9 @@ impl Editor {
         let mut cover = None;
         let content = match item {
             Item::Header => {
+                if self.embedded_card {
+                    div().h(px(4.)).into_any_element()
+                } else {
                 // The page title above the document body.
                 let mut spec = TextSpec::body();
                 spec.size = theme::title().size;
@@ -1325,6 +1410,7 @@ impl Editor {
                             .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
                     )
                     .into_any_element()
+                }
             }
             Item::Block { path, gap } => {
                 let Some((&bi, outer)) = path.split_last() else { return div().into_any_element() };
@@ -1528,6 +1614,7 @@ impl Editor {
     /// so the last line can come up to the middle too. Read before the list
     /// draws (its state is borrowed while it does) and kept in `below_h`.
     fn below_height(&self) -> f32 {
+        if self.embedded_card { return 16.; }
         let half = f32::from(self.list.viewport_bounds().size.height) * TYPEWRITER_LINE;
         if crate::settings::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }
     }
@@ -1939,6 +2026,19 @@ impl Editor {
 
         let root = div()
             .key_context(if read_only { "EditorRO" } else if vim_keys { "EditorVim" } else { "Editor" })
+            .when(!read_only && self.mindmap_cloze, |d| {
+                d.on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
+                    if ed.focus.is_focused(window)
+                        && ev.keystroke.modifiers.platform
+                        && ev.keystroke.modifiers.alt
+                        && !ev.keystroke.modifiers.shift
+                        && ev.keystroke.key.eq_ignore_ascii_case("k")
+                    {
+                        ed.toggle_cloze_selection(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
                 if ed.read_only {
                     if ed.focus.is_focused(window) { ed.read_only_key(ev, cx); }
@@ -2013,6 +2113,7 @@ impl Render for Editor {
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
         if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
+        if self.mindmap_open() { return div().size_full().children(self.mindmap_el(cx)).into_any_element(); }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
         // Which caption (if any) is being typed in this frame. Captions that
         // are not focused render their inline formulas instead of the source.
@@ -2213,6 +2314,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::MindMap(mm) => self.mindmap_block(b, mm, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
@@ -2469,6 +2571,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            cloze_underline: false,
             doc_font: true,
             font: None,
             italic: false,

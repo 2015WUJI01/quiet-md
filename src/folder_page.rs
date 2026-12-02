@@ -410,6 +410,11 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
             return node.h(px(bd.height * s)).rounded(px(8. * s)).border(px(s)).border_color(Theme::line_border()).bg(crate::board::render::canvas_color(bd)).overflow_hidden()
                 .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| crate::board::render::paint_card(&board, bounds, window, cx)).size_full()).into_any_element();
         }
+        BlockKind::MindMap(mm) => {
+            let map = mm.clone();
+            return node.h(px(240. * s)).rounded(px(8. * s)).border(px(s)).border_color(Theme::line_border()).bg(crate::mindmap::render::canvas_bg()).overflow_hidden()
+                .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| crate::mindmap::render::paint_fit(bounds, &map, 6., window, cx)).size_full()).into_any_element();
+        }
         // a 数据库: its grid as it shows, cut at the tallest card
         BlockKind::DataTable(_) => return node.children(th.grids.get(&b.id).map(|g| g.element(s, GRID_ROOM))).into_any_element(),
         BlockKind::Raw { tag, .. } => return node.p(px(8. * s)).rounded(px(8. * s)).bg(Theme::bg_overlay()).text_color(Theme::text_caption()).child(crate::localized_format!("<{tag}> 已保留的内容", "<{tag}> Preserved content")).into_any_element(),
@@ -625,7 +630,7 @@ impl Order {
     }
 }
 
-/// 按类型: folders, documents, Markdown, 画板, then 数据表. Names order equals kinds.
+/// 按类型: folders, documents, Markdown, 画板, 数据表, then 思维导图. Names order equals kinds.
 fn kind_class(e: &Entry) -> u8 {
     use crate::store::DocKind;
     match e.meta.kind {
@@ -633,6 +638,7 @@ fn kind_class(e: &Entry) -> u8 {
         DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
         DocKind::Board => 3,
         DocKind::Table => 4,
+        DocKind::MindMap => 5,
     }
 }
 
@@ -1125,6 +1131,11 @@ impl Workspace {
                 if e.meta.kind == crate::store::DocKind::Board {
                     let board = thumb.blocks.iter().find_map(|b| match &b.kind { BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
                     return p.child(canvas(|_, _, _| {}, move |bounds, _, window, cx| crate::board::render::paint_card(&board, bounds, window, cx)).flex_1().w_full());
+                }
+                // A 思维导图: fit into the rest of the card.
+                if e.meta.kind == crate::store::DocKind::MindMap {
+                    let map = thumb.blocks.iter().find_map(|b| match &b.kind { BlockKind::MindMap(mm) => Some(mm.clone()), _ => None }).unwrap_or_default();
+                    return p.child(canvas(|_, _, _| {}, move |bounds, _, window, cx| crate::mindmap::render::paint_fit(bounds, &map, 8., window, cx)).flex_1().w_full());
                 }
                 // A 数据库: its grid's top-left, the rows the card has room for.
                 if e.meta.kind == crate::store::DocKind::Table {

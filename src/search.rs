@@ -321,6 +321,7 @@ fn body_hit(e: &Entry, q: &str, o: SearchOptions) -> bool {
 pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
     match m.kind {
         crate::store::DocKind::Board => "board",
+        crate::store::DocKind::MindMap => "mindmap",
         crate::store::DocKind::Table => "doc-table",
         _ if m.markdown => "doc-md",
         _ => "doc",
