@@ -11,7 +11,7 @@ pixel comparisons), and the `nobl` case checks that.
 
 Cases: instant (with only breathing on, the overlay draws the
 caret on the new line at once: no glide), breath (the resting caret fades between
-bright and dark on plateaus, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working), scroll (a page scrolling under a resting caret moves it with the page: no glide), aligned (an empty centred / right-aligned paragraph keeps its caret there).
+bright and dark on plateaus, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working), scroll (a page scrolling under a resting caret moves it with the page: no glide), aligned (an empty centred / right-aligned paragraph keeps its caret there), perf_typing (typing in a ~1M-character page costs the same with both switches on) and perf_idle (a resting caret asks for frames only while it fades).
 
 The glide itself (how long, how it eases) is judged by eye: a click or a wheel step draws
 all its frames before it returns, so no step can catch it half way.
@@ -148,6 +148,36 @@ def case_aligned():
     assert centre > left + 100, f"the centred empty paragraph's caret sits at the left ({left:.0f} -> {centre:.0f}); see {f}"
     assert right > centre + 100, f"the right-aligned empty paragraph's caret is not at the right ({centre:.0f} -> {right:.0f}); see {f}"
     print("aligned: x %.0f (left) -> %.0f (centre) -> %.0f (right)" % (left, centre, right))
+
+
+LONG = "".join(f"<p>{'A long paragraph that wraps over several lines of the page so the document is heavy. ' * 6} {i:03d}</p>\n" for i in range(2000))
+
+
+def bench_mean(log):
+    m = re.findall(r'bench "type a" x\d+: frame mean ([\d.]+)', log)
+    assert m, "no bench line"
+    return float(m[-1])
+
+
+def case_perf_typing():
+    # ~1M characters: a keystroke with both switches on costs what it costs off.
+    steps = "click 600 300\nwait 600\ntype x\nwait 600\nbench 40 type a\n"
+    off = bench_mean(run("perf-off", steps, smooth=False, breathing=False, body=LONG)[2])
+    on = bench_mean(run("perf-on", steps, smooth=True, breathing=True, body=LONG)[2])
+    print(f"perf_typing: frame mean {on:.2f}ms on, {off:.2f}ms off")
+    assert on < max(off * 1.5, off + 4), f"typing is slower with the caret switches on: {on:.2f} vs {off:.2f} ms"
+
+
+def case_perf_idle():
+    # A resting, breathing caret asks for animation frames only while it fades (about a fifth of
+    # the time), not on every frame. The probe counts the frames the overlay asked for.
+    steps = "click 600 300\nwait 600\ncaretdraw\nwait 5000\ncaretdraw\n"
+    _, nons, log, f = run("perf-idle", steps, smooth=False, breathing=True)
+    n = [int(v) for v in re.findall(r"caretdraw [^\n]* frames=(\d+)", log)]
+    assert nons == 0 and len(n) == 2, f"expected 2 overlay samples; see {f}"
+    asked, every = n[1] - n[0], 5000 / 16
+    print(f"perf_idle: {asked} frames asked in 5s (asking on every frame would be ~{every:.0f})")
+    assert asked < every * 0.4, f"a resting caret asked for {asked} frames in 5s; see {f}"
 
 
 def case_calm():

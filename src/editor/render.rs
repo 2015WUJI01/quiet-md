@@ -1475,9 +1475,10 @@ impl Editor {
     /// (window coords) and the opacity it used, so a glide or the breathing can be
     /// seen mid-flight. `None` when the overlay is not drawing the caret.
     #[cfg(feature = "devtools")]
-    pub fn caret_drawn_probe(&self) -> Option<(f32, f32, f32, f32, f32, u32)> {
+    pub fn caret_drawn_probe(&self) -> Option<(f32, f32, f32, f32, f32, u32, u32)> {
         let glides = CARET_GLIDES.load(std::sync::atomic::Ordering::Relaxed);
-        self.caret_drawn.map(|(b, a)| (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height), a, glides))
+        let frames = CARET_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        self.caret_drawn.map(|(b, a)| (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height), a, glides, frames))
     }
 
     /// 段落聚焦: the rows that stay clear, first to last (the title is row 0):
@@ -1669,9 +1670,9 @@ impl Editor {
     fn paint_caret_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let smooth = crate::settings::smooth_caret();
         let breathe = crate::settings::caret_breathing();
-        if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
         // Breathing was switched off while the hard blink was stopped for it: bring the blink back.
         if !breathe && self.blink.is_none() && !crate::settings::noblink() { self.restart_blink(window, cx); }
+        if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
             self.caret_glide = None;
             self.caret_at = None;
             // While an IME composes, the inline caret follows the pre-edit text; track it so the
@@ -1717,7 +1718,7 @@ impl Editor {
         } else {
             self.caret_glide = None;
         }
-        if self.caret_glide.is_some() { window.request_animation_frame(); }
+        if self.caret_glide.is_some() { ask_frame(window); }
 
         // Breathing: a trapezoid wave restarting fully lit at the last move or keystroke.
         // Only the fades ask for frames; on a plateau a timer wakes the page at the next edge.
@@ -1726,7 +1727,7 @@ impl Editor {
             let (a, wake) = breath_phase((now - self.caret_active_at).as_secs_f32() * 1000.);
             opacity = a;
             match wake {
-                None => { self.caret_wake = None; window.request_animation_frame(); }
+                None => { self.caret_wake = None; ask_frame(window); }
                 Some(ms) => {
                     self.caret_wake = Some(cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs_f32(ms / 1000.)).await;
@@ -2116,6 +2117,15 @@ impl Editor {
 /// caret must not start one.
 #[cfg(feature = "devtools")]
 static CARET_GLIDES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Animation frames the overlay asked for, for the `caretdraw` probe: a resting caret asks only while it fades.
+#[cfg(feature = "devtools")]
+static CARET_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn ask_frame(window: &mut Window) {
+    #[cfg(feature = "devtools")]
+    CARET_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    window.request_animation_frame();
+}
 
 /// Whether the caret moved enough since last frame to start a glide (sub-pixel
 /// layout jitter, e.g. an image settling, must not).
