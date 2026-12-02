@@ -1670,6 +1670,8 @@ impl Editor {
         let smooth = crate::settings::smooth_caret();
         let breathe = crate::settings::caret_breathing();
         if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
+        // Breathing was switched off while the hard blink was stopped for it: bring the blink back.
+        if !breathe && self.blink.is_none() && !crate::settings::noblink() { self.restart_blink(window, cx); }
             self.caret_glide = None;
             self.caret_at = None;
             // While an IME composes, the inline caret follows the pre-edit text; track it so the
