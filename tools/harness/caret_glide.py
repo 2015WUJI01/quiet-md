@@ -1,0 +1,139 @@
+"""光标平滑移动 (Snappy) + 光标呼吸闪烁.
+
+Build with --release --features devtools, then run this file. FDL_BIN selects
+another build; CARET_CASES selects comma-separated cases. Every library, script
+and log stays in a temporary directory; each run quits the app.
+
+The overlay paints the caret and logs it with the `caretdraw` step
+(`caretdraw <x> <y> <w> <h> <opacity>`, window coords), so a glide or the
+breathing can be followed frame by frame. FDL_NOBLINK forces both off (for the
+pixel comparisons), and the `nobl` case checks that.
+
+Cases: glide (a jump eases over several frames, starting from the old place and
+ending on the new line), instant (with only breathing on, the overlay draws the
+caret on the new line at once: no glide), breath (the resting caret fades between
+bright and dim, and stays lit while it moves), nobl (FDL_NOBLINK switches both off).
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+here = Path(__file__).resolve().parent
+work = Path(tempfile.mkdtemp(prefix="quiet-caret-"))
+doc_id = "aaaaaaaa-0000-0000-0000-000000000002"
+W, H = 1200, 900
+
+
+def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light"):
+    source = work / (name + "-source")
+    (source / "docs").mkdir(parents=True)
+    (source / "index.json").write_text(json.dumps({doc_id: {"created": 1, "modified": 1, "opened": 1}}))
+    (source / "preferences.json").write_text(json.dumps({
+        "theme": "craft", "appearance": appearance, "english": True, "seen_version": "9.9.9",
+        "auto_update": False, "quick_hotkey": False, "motion": "high",
+        "smooth_caret": smooth, "caret_breathing": breathing,
+    }))
+    xml = '<title>Caret</title>\n'
+    xml += ''.join(f'<p>Paragraph {i:03d}</p>\n' for i in range(paragraphs))
+    (source / "docs" / f"{doc_id}.xml").write_text(xml)
+    return source
+
+
+def run(name, steps, noblink=False, **kw):
+    source = fixture(name, **kw)
+    folder = work / name
+    script = work / (name + ".txt")
+    script.write_text(f"resize {W} {H}\nwait 1200\nmove 1150 860\n" + steps + "\nquit\n")
+    env = dict(os.environ, FDL_ANIMATE="1")
+    if noblink:
+        env["FDL_NOBLINK"] = "1"
+    subprocess.run([sys.executable, str(here / "run.py"), str(script), str(source), str(folder)],
+                   env=env, check=True, timeout=120)
+    log = (folder / "log").read_text(errors="replace")
+    draws = [(float(x), float(y), float(w), float(h), float(a))
+             for x, y, w, h, a in re.findall(
+                 r"devtools: caretdraw (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) ([\d.]+)", log)]
+    nons = len(re.findall(r"devtools: caretdraw none", log))
+    return draws, nons, log, folder
+
+
+# One move: click near the top, sample the caret at rest, click near the bottom,
+# then sample the overlay frame by frame as the jump settles.
+def jump_steps(samples=9):
+    s = "click 600 170\nwait 400\ncaretdraw\n"
+    s += "click 600 720\n"
+    s += "".join("wait 16\ncaretdraw\n" for _ in range(samples))
+    s += "wait 400\ncaretdraw\n"
+    return s
+
+
+def ys(draws):
+    return [d[1] for d in draws]
+
+
+def case_glide():
+    draws, nons, _, f = run("glide", jump_steps(), smooth=True, breathing=False)
+    assert nons == 0 and len(draws) >= 4, f"no overlay caret drawn ({len(draws)} draws, {nons} none); see {f}"
+    y = ys(draws)
+    start, mid, end = y[0], y[1:-1], y[-1]
+    assert end > start + 150, f"the jump was too short to read ({start:.0f} -> {end:.0f}); see {f}"
+    # The first frame after the click is still near where the caret was: not instant.
+    assert abs(y[1] - start) < 0.6 * (end - start), f"the caret jumped to its place at once ({y}); see {f}"
+    # Some sample sits strictly between the old and new line: it glided through.
+    gap = end - start
+    assert any(start + 0.12 * gap < v < end - 0.12 * gap for v in mid), f"no mid-glide sample, the caret did not glide ({y}); see {f}"
+    # It only ever moves toward the target, never overshoots wildly.
+    assert max(mid) <= end + 2 and min(mid) >= start - 2, f"the glide left the start→end span ({y}); see {f}"
+    print("glide: start %.1f -> end %.1f over %d samples" % (start, end, len(y)))
+
+
+def case_instant():
+    # Only breathing is on, so the overlay owns the caret but never glides: the
+    # caret is on the new line from the first frame.
+    draws, nons, _, f = run("instant", jump_steps(), smooth=False, breathing=True)
+    assert nons == 0 and len(draws) >= 4, f"no overlay caret drawn ({len(draws)} draws); see {f}"
+    y = ys(draws)
+    start, end = y[0], y[-1]
+    assert end > start + 150, f"the jump was too short ({start:.0f} -> {end:.0f}); see {f}"
+    after = y[1:-1]
+    assert all(v > end - 6 for v in after), f"the caret glided with smooth off ({y}); see {f}"
+    print("instant: %.1f -> %.1f at once" % (start, end))
+
+
+def case_breath():
+    # Sit still and sample the opacity for about a period and a half; it must dip
+    # well below full and come back. Then a key keeps it lit (~1.0).
+    steps = "click 600 300\nwait 900\n" + "".join("wait 120\ncaretdraw\n" for _ in range(16))
+    steps += "key right\nwait 16\ncaretdraw\n"
+    draws, nons, _, f = run("breath", steps, smooth=False, breathing=True)
+    assert nons == 0 and len(draws) >= 16, f"no overlay caret drawn ({len(draws)} draws); see {f}"
+    rest = [d[4] for d in draws[:-1]]
+    lo, hi = min(rest), max(rest)
+    assert hi > 0.9, f"the caret never came back to full opacity (max {hi:.2f}); see {f}"
+    assert lo < 0.72, f"the resting caret never faded (min {lo:.2f}); see {f}"
+    assert hi - lo > 0.35, f"the breathing was too shallow ({lo:.2f}..{hi:.2f}); see {f}"
+    assert draws[-1][4] > 0.92, f"the caret wasn't lit while moving (opacity {draws[-1][4]:.2f}); see {f}"
+    print("breath: %.2f..%.2f, moving %.2f" % (lo, hi, draws[-1][4]))
+
+
+def case_nobl():
+    # FDL_NOBLINK must force both off: the overlay paints nothing (the inline
+    # caret, which the pixel comparisons are used to, draws as before).
+    draws, nons, _, f = run("nobl", jump_steps(samples=4), noblink=True, smooth=True, breathing=True)
+    assert len(draws) == 0, f"the overlay drew with FDL_NOBLINK set ({len(draws)} draws); see {f}"
+    assert nons >= 6, f"caretdraw never ran; see {f}"
+    print("nobl: overlay off, %d caretdraw none" % nons)
+
+
+CASES = {n[5:]: f for n, f in globals().items() if n.startswith("case_")}
+
+if __name__ == "__main__":
+    picked = [c for c in os.environ.get("CARET_CASES", ",".join(CASES)).split(",") if c]
+    for name in picked:
+        CASES[name]()
+        print("ok", name)
+    print("all passed;", work)
