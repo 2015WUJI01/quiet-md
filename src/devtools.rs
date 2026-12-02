@@ -19,6 +19,7 @@
 //!   windows <n> (that many windows are open; else the run ends with exit code 3) |
 //!   caret (logs `caret <y> of <height> at <top>`: the caret line's middle on the page, the page's top in the window) |
 //!   sel [label] (logs the caret's unit, offset, x/y on the page, goal column and the text after it) |
+//!   caretdraw (logs `caretdraw <x> <y> <w> <h> <opacity> glides=<n> frames=<n>`: the caret the smooth/breathing overlay painted last frame, window coords, how many glides have started and how many animation frames the overlay has asked for) |
 //!   showing <title> (the document or folder page in front has that title; else the run ends with exit code 3) |
 //!   frame (logs `frame <w> <h> sidebar <open> <width>`: the window's size and its sidebar) |
 //!   url <quietmd://…> | url @<file> (a link handed over as `quiet open` hands one, or the one in that file; logs the block selected after it) |
@@ -353,6 +354,16 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         ws.read(cx).editor.as_ref()?.read(cx).caret_probe()
                     }).ok().flatten();
                     match at { Some((y, h, top)) => eprintln!("devtools: caret {y:.1} of {h:.1} at {top:.1}"), None => eprintln!("devtools: caret none") }
+                    continue
+                }
+                // `caretdraw`: the caret the smooth/breathing overlay painted last frame
+                // (`caretdraw <x> <y> <w> <h> <opacity> glides=<n> frames=<n>`, window coords; the counts are glides started and frames asked for).
+                "caretdraw" => {
+                    let at = handle.update(cx, |root, _, cx| {
+                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        ws.read(cx).editor.as_ref()?.read(cx).caret_drawn_probe()
+                    }).ok().flatten();
+                    match at { Some((x, y, w, h, a, g, f)) => eprintln!("devtools: caretdraw {x:.1} {y:.1} {w:.1} {h:.1} {a:.3} glides={g} frames={f}"), None => eprintln!("devtools: caretdraw none") }
                     continue
                 }
                 _ => { resolved = shifted(cmd, rest); (cmd, resolved.as_str()) }

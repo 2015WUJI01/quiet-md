@@ -223,11 +223,24 @@ pub struct Editor {
     /// Painted bounds of the callout bar and its colour panel (last frame).
     pub callout_zone: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     pub caret_visible: bool,
-    blink: Option<Task<()>>,
+    pub(super) blink: Option<Task<()>>,
     pub goal_x: Option<Pixels>,
     /// The caret was placed on a wrap boundary from the row above: draw it at
     /// that row's end instead of the next row's start (same text offset).
     pub(super) caret_row_end: Option<(BlockId, usize)>,
+    /// 光标平滑移动: the caret rect the overlay painted last frame (window coords)
+    /// and the opacity it used, so the next move starts from what was shown.
+    pub(super) caret_drawn: Option<(Bounds<Pixels>, f32)>,
+    /// 光标平滑移动: the glide in flight, if any.
+    pub(super) caret_glide: Option<CaretGlide>,
+    /// 光标呼吸闪烁: when the caret last moved or a key landed; the breath restarts fully lit from here.
+    pub(super) caret_active_at: web_time::Instant,
+    /// 光标呼吸闪烁: wakes the page at the next phase edge while the caret rests on a plateau.
+    pub(super) caret_wake: Option<Task<()>>,
+    /// 光标平滑移动: the caret's place in the text (block, offset, drawn at the row end) and the rect it
+    /// aimed at last frame. Same place with a new rect means the page scrolled or settled: the glide
+    /// follows the page instead of starting over.
+    pub(super) caret_at: Option<(BlockId, usize, bool, Bounds<Pixels>)>,
     pub slash: Option<Slash>,
     pub menu: Option<Menu>,
     pub menu_hovered: bool,
@@ -391,6 +404,15 @@ fn looks_like_url(q: &str) -> bool {
     q.contains("://") || q.starts_with("www.") || (q.contains('@') && q.contains('.'))
 }
 
+/// 光标平滑移动: a glide in flight. `from` is the rect where the caret was drawn
+/// when the move began (window coords, pulled to the page edge when the old caret
+/// was off screen); `started` / `duration` time the ease-out.
+pub(super) struct CaretGlide {
+    pub from: Bounds<Pixels>,
+    pub started: web_time::Instant,
+    pub duration: f32,
+}
+
 impl Editor {
     pub fn new(doc: Document, modified: u64, page_width: PageWidth, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let link_field = cx.new(|cx| {
@@ -518,6 +540,11 @@ impl Editor {
             blink: None,
             goal_x: None,
             caret_row_end: None,
+            caret_drawn: None,
+            caret_glide: None,
+            caret_active_at: web_time::Instant::now(),
+            caret_wake: None,
+            caret_at: None,
             slash: None,
             menu: None,
             menu_hovered: false,
@@ -628,6 +655,13 @@ impl Editor {
             self.blink = None;
             return;
         }
+        // 光标呼吸闪烁 replaces the hard blink: the caret stays lit and the page
+        // overlay fades its opacity instead. Remember the move for its idle clock.
+        self.caret_active_at = web_time::Instant::now();
+        if crate::settings::caret_breathing() {
+            self.blink = None;
+            return;
+        }
         self.blink = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -680,6 +714,10 @@ impl Editor {
         self.core.pending_marks = None;
         self.core.generation = generation.wrapping_add(1);
         self.core.fix_selection();
+        // A new document (or a fresh parse): no glide across from the old caret's spot.
+        self.caret_drawn = None;
+        self.caret_glide = None;
+        self.caret_at = None;
         // A caret kept inside code folded meanwhile would open it again.
         let at = self.core.sel.head.block;
         if self.core.block(at).is_some_and(|b| b.folded && matches!(b.kind, crate::model::BlockKind::Code { .. })) { self.core.select_block(at); }

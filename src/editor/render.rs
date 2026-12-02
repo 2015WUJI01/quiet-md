@@ -4,7 +4,7 @@
 use super::core::{self, Pos, TITLE, Unit};
 use super::drag::{Flow, Shift};
 use super::text::{LayoutCache, RichTextElement, TextSpec};
-use super::view::{BoundsMap, Editor, Menu};
+use super::view::{BoundsMap, CaretGlide, Editor, Menu};
 use crate::model::*;
 use crate::editor_theme::{self as theme, Theme, craft};
 use crate::editor_ui::{TipExt, icon};
@@ -286,6 +286,7 @@ impl R<'_> {
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
             cache: self.cache.clone(),
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
+            overlay_caret: caret_here && self.focused && !self.ghost && self.ed.caret_overlay(),
             block_caret: !self.ghost && self.ed.vim_block_caret(),
             line_select: visual && self.ed.vim.is_visual_line(),
             highlight: None,
@@ -1567,6 +1568,16 @@ impl Editor {
         format!("unit {unit} off {} x {:.1} y {:.1} goal {:?} next {next:?}", h.offset, at.0, at.1, self.goal_x.map(f32::from))
     }
 
+    /// For scripts (`caretdraw`): the caret rect the overlay painted last frame
+    /// (window coords) and the opacity it used, so a glide or the breathing can be
+    /// seen mid-flight. `None` when the overlay is not drawing the caret.
+    #[cfg(feature = "devtools")]
+    pub fn caret_drawn_probe(&self) -> Option<(f32, f32, f32, f32, f32, u32, u32)> {
+        let glides = CARET_GLIDES.load(std::sync::atomic::Ordering::Relaxed);
+        let frames = CARET_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        self.caret_drawn.map(|(b, a)| (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height), a, glides, frames))
+    }
+
     /// 段落聚焦: the rows that stay clear, first to last (the title is row 0):
     /// the caret's, or every one the selection spans. `None` dims nothing.
     fn lit_rows(&self) -> Option<(usize, usize)> {
@@ -1723,6 +1734,118 @@ impl Editor {
                 window.request_animation_frame();
             }
         }
+    }
+
+    /// 光标平滑移动 / 光标呼吸闪烁 own the caret when they are on and the caret is a
+    /// plain, editable insertion point: no selection, no IME composition, no Vim
+    /// block caret, not read-only. `text_el` then hides its inline caret and the
+    /// page overlay (`paint_caret_overlay`) draws it instead.
+    ///
+    /// 打字机模式 keeps its continuity through the page glide, so with only 光标平滑
+    /// on the caret stays inline there; breathing still owns it in that mode.
+    pub(super) fn caret_overlay(&self) -> bool {
+        if self.read_only || !self.core.sel.is_collapsed() { return false; }
+        if self.core.in_block_mode() || self.core.cell_sel.is_some() || self.marked.is_some() { return false; }
+        if self.vim_block_caret() { return false; }
+        let breathe = crate::settings::caret_breathing();
+        breathe || (crate::settings::smooth_caret() && !self.typewriter_on())
+    }
+
+    /// The caret's rect (window coords) for the current selection, as the inline
+    /// caret paints it: 2pt wide, the block's caret height, centred in its line.
+    fn caret_target_rect(&self) -> Option<Bounds<Pixels>> {
+        let h = self.core.sel.head;
+        let cache = self.cache.borrow();
+        let l = cache.get(&h.block)?;
+        let p = if self.caret_row_end == Some((h.block, h.offset)) { l.position_at_row_end(h.offset) } else { l.position_for(h.offset) };
+        let top = p.y + (l.line_height - l.caret_h) / 2.;
+        Some(Bounds::new(point(p.x, top), size(px(2.), l.caret_h)))
+    }
+
+    /// Draws the caret over the page: a glide toward the new rect (光标平滑移动),
+    /// breathing opacity at rest (光标呼吸闪烁), or both. Runs in the root canvas's
+    /// paint, after every block has drawn, and is clipped to the page viewport.
+    fn paint_caret_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let smooth = crate::settings::smooth_caret();
+        let breathe = crate::settings::caret_breathing();
+        // Breathing was switched off while the hard blink was stopped for it: bring the blink back.
+        if !breathe && self.blink.is_none() && !crate::settings::noblink() { self.restart_blink(window, cx); }
+        if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
+            self.caret_glide = None;
+            self.caret_at = None;
+            // While an IME composes, the inline caret follows the pre-edit text; track it so the
+            // commit glides from the end of the pre-edit text, not from where the composition began.
+            if self.marked.is_some() && let Some(t) = self.caret_target_rect() { self.caret_drawn = Some((t, 1.)); }
+            return;
+        }
+        let Some(target) = self.caret_target_rect() else { self.caret_glide = None; return };
+        let view = self.list.viewport_bounds();
+        let now = web_time::Instant::now();
+        let gliding = smooth && !self.typewriter_on();
+
+        // The caret is where it was in the text: the page scrolled or settled under it, which is
+        // no move. A glide in flight follows the page; none starts.
+        let h = self.core.sel.head;
+        let key = (h.block, h.offset, self.caret_row_end == Some((h.block, h.offset)));
+        let steady = self.caret_at.filter(|a| (a.0, a.1, a.2) == key).map(|a| a.3);
+        if let Some(prev) = steady && let Some(g) = &mut self.caret_glide {
+            g.from.origin += target.origin - prev.origin;
+        }
+        self.caret_at = Some((key.0, key.1, key.2, target));
+
+        // Where to draw this frame: the glide's eased point, or straight at the target.
+        let mut draw = target;
+        if gliding {
+            if let Some(g) = &self.caret_glide {
+                let k = ((now - g.started).as_secs_f32() / g.duration.max(1e-4)).clamp(0., 1.);
+                if k >= 1. {
+                    self.caret_glide = None;
+                } else {
+                    draw = lerp_bounds(g.from, target, 1. - (1. - k).powi(3));
+                }
+            } else if steady.is_none() && let Some((last, _)) = self.caret_drawn
+                && caret_moved(last, target)
+            {
+                let (from, dist) = glide_start(last, target, view);
+                let dur = (0.070 + 0.050 * (dist / f32::from(view.size.height).max(1.)).clamp(0., 1.)).min(0.120);
+                self.caret_glide = Some(CaretGlide { from, started: now, duration: dur });
+                #[cfg(feature = "devtools")]
+                CARET_GLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                draw = from;
+            }
+        } else {
+            self.caret_glide = None;
+        }
+        if self.caret_glide.is_some() { ask_frame(window); }
+
+        // Breathing: a trapezoid wave restarting fully lit at the last move or keystroke.
+        // Only the fades ask for frames; on a plateau a timer wakes the page at the next edge.
+        let mut opacity = 1.0f32;
+        if breathe && self.caret_glide.is_none() {
+            let (a, wake) = breath_phase((now - self.caret_active_at).as_secs_f32() * 1000.);
+            opacity = a;
+            match wake {
+                None => { self.caret_wake = None; ask_frame(window); }
+                Some(ms) => {
+                    self.caret_wake = Some(cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs_f32(ms / 1000.)).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    }));
+                }
+            }
+        } else {
+            self.caret_wake = None;
+        }
+
+        // Without breathing, the blink task toggles `caret_visible`; a caret mid-glide stays lit.
+        let visible = breathe || self.caret_visible || self.caret_glide.is_some();
+        self.caret_drawn = Some((draw, opacity));
+        if !visible { return; }
+        let r = clamp_rect(draw, view);
+        if r.size.width <= px(0.) || r.size.height <= px(0.) { return; }
+        let mut color = Theme::caret();
+        color.a *= opacity;
+        window.paint_quad(fill(r, color).corner_radii(px(1.)));
     }
 
     fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2016,6 +2139,8 @@ impl Editor {
                         cx.spawn(async |this, cx| this.update(cx, |_, cx| cx.notify())).detach();
                     }
                     ed.apply_reveal(window);
+                    // 光标平滑移动 / 光标呼吸闪烁: over the blocks, clipped to the page.
+                    ed.paint_caret_overlay(window, cx);
                 });
             },
         )
@@ -2099,6 +2224,98 @@ impl Editor {
             .children(board)
             .child(root_canvas)
     }
+}
+
+// ---- 光标平滑移动 / 光标呼吸闪烁: geometry helpers
+
+/// Glides started so far, for the `caretdraw` probe: a page scrolling under a resting
+/// caret must not start one.
+#[cfg(feature = "devtools")]
+static CARET_GLIDES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Animation frames the overlay asked for, for the `caretdraw` probe: a resting caret asks only while it fades.
+#[cfg(feature = "devtools")]
+static CARET_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn ask_frame(window: &mut Window) {
+    #[cfg(feature = "devtools")]
+    CARET_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    window.request_animation_frame();
+}
+
+/// Whether the caret moved enough since last frame to start a glide (sub-pixel
+/// layout jitter, e.g. an image settling, must not).
+fn caret_moved(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let d = |x: Pixels, y: Pixels| (f32::from(x) - f32::from(y)).abs();
+    d(a.left(), b.left()) > 0.5 || d(a.top(), b.top()) > 0.5 || d(a.size.height, b.size.height) > 0.5
+}
+
+/// 光标呼吸闪烁: a trapezoid wave, period 1140ms: 480ms lit, 110ms smoothstep fade out,
+/// 440ms dark, 110ms fade in; `t_ms` counts from the last caret activity, so it starts
+/// lit. Returns the opacity and, on a plateau, the ms until the next edge (no frames
+/// needed until then); `None` while fading.
+fn breath_phase(t_ms: f32) -> (f32, Option<f32>) {
+    const LIT: f32 = 480.;
+    const FADE: f32 = 110.;
+    const DARK: f32 = 440.;
+    const T: f32 = LIT + FADE + DARK + FADE;
+    const MIN: f32 = 0.02;
+    let smooth = |x: f32| { let x = x.clamp(0., 1.); x * x * (3. - 2. * x) };
+    let t = t_ms % T;
+    let (k, wake) = if t < LIT { (1., Some(LIT - t)) }
+        else if t < LIT + FADE { (1. - smooth((t - LIT) / FADE), None) }
+        else if t < LIT + FADE + DARK { (0., Some(LIT + FADE + DARK - t)) }
+        else { (smooth((t - LIT - FADE - DARK) / FADE), None) };
+    (MIN + (1. - MIN) * k, wake)
+}
+
+fn lerp_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    let l = |x: Pixels, y: Pixels| px(f32::from(x) + (f32::from(y) - f32::from(x)) * t);
+    Bounds::new(point(l(a.left(), b.left()), l(a.top(), b.top())), size(l(a.size.width, b.size.width), l(a.size.height, b.size.height)))
+}
+
+fn clamp_rect(r: Bounds<Pixels>, v: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (l, rr) = (f32::from(r.left()).max(f32::from(v.left())), f32::from(r.right()).min(f32::from(v.right())));
+    let (t, b) = (f32::from(r.top()).max(f32::from(v.top())), f32::from(r.bottom()).min(f32::from(v.bottom())));
+    Bounds::from_corners(point(px(l), px(t)), point(px(rr), px(b)))
+}
+
+/// The start rect of a glide: the caret as last drawn, or—when that was off the
+/// page (the viewport jumped to reveal a far caret)—the point where the line from
+/// the old caret to the new one enters the viewport, so the caret sweeps in from
+/// the edge. Returns that rect and the visible distance still to travel.
+fn glide_start(last: Bounds<Pixels>, target: Bounds<Pixels>, view: Bounds<Pixels>) -> (Bounds<Pixels>, f32) {
+    let (a, b) = (last.center(), target.center());
+    let inside = last.top() >= view.top() && last.bottom() <= view.bottom();
+    let from_center = if inside { a } else { seg_rect_entry(a, b, view) };
+    let hw = px(f32::from(last.size.width) / 2.);
+    let hh = px(f32::from(last.size.height) / 2.);
+    let from = Bounds::new(point(from_center.x - hw, from_center.y - hh), last.size);
+    let dist = ((f32::from(b.x) - f32::from(from_center.x)).powi(2) + (f32::from(b.y) - f32::from(from_center.y)).powi(2)).sqrt();
+    (from, dist)
+}
+
+/// First point along `a`→`b` that lies inside `r` (Liang–Barsky); `a` if it already is.
+fn seg_rect_entry(a: Point<Pixels>, b: Point<Pixels>, r: Bounds<Pixels>) -> Point<Pixels> {
+    let (ax, ay, bx, by) = (f32::from(a.x), f32::from(a.y), f32::from(b.x), f32::from(b.y));
+    let (x0, y0, x1, y1) = (f32::from(r.left()), f32::from(r.top()), f32::from(r.right()), f32::from(r.bottom()));
+    let (dx, dy) = (bx - ax, by - ay);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    let clip = |p: f32, q: f32, t0: &mut f32, t1: &mut f32| -> bool {
+        if p.abs() < 1e-9 { return q >= 0.0; }
+        let t = q / p;
+        if p < 0.0 {
+            if t > *t1 { return false; }
+            if t > *t0 { *t0 = t; }
+        } else {
+            if t < *t0 { return false; }
+            if t < *t1 { *t1 = t; }
+        }
+        true
+    };
+    if clip(-dx, ax - x0, &mut t0, &mut t1) && clip(dx, x1 - ax, &mut t0, &mut t1)
+        && clip(-dy, ay - y0, &mut t0, &mut t1) && clip(dy, y1 - ay, &mut t0, &mut t1) && t0 <= t1 {
+        point(px(ax + dx * t0), px(ay + dy * t0))
+    } else { a }
 }
 
 /// Wrapped rows per hard line of every laid-out code block.
@@ -2853,5 +3070,25 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
         }
         let indent = theme::style().num("list.indent");
         div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::breath_phase;
+
+    #[test]
+    fn breath_is_lit_then_dark_and_wakes_only_on_plateaus() {
+        let (a, w) = breath_phase(0.);
+        assert!((a - 1.).abs() < 1e-6 && (w.unwrap() - 480.).abs() < 1e-3);
+        assert!(breath_phase(479.).0 > 0.99);
+        let (mid, w) = breath_phase(535.);
+        assert!(w.is_none() && mid > 0.3 && mid < 0.7);
+        let (dark, w) = breath_phase(700.);
+        assert!((dark - 0.02).abs() < 1e-6 && (w.unwrap() - 330.).abs() < 1e-3);
+        assert!(breath_phase(1085.).1.is_none());
+        assert!(breath_phase(1140. + 10.).0 > 0.99);
+        let mut prev = 1.;
+        for t in (480..590).step_by(5) { let a = breath_phase(t as f32).0; assert!(a <= prev + 1e-6); prev = a; }
     }
 }

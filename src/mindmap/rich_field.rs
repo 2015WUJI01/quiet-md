@@ -1432,6 +1432,7 @@ impl Render for RichTextField {
             marked: self.marked.clone(),
             cache: self.cache.clone(),
             show_caret: focused && self.sel.is_empty(),
+            overlay_caret: false,
             block_caret: false,
             line_select: false,
             highlight: None,

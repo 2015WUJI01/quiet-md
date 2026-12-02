@@ -720,6 +720,7 @@ impl Render for TextField {
             marked: self.marked8(),
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
+            overlay_caret: false,
             block_caret: false,
             line_select: false,
             highlight: None,
