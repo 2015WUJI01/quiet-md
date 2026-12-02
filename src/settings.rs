@@ -59,11 +59,11 @@ pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 /// Screenshot comparisons (`tools/harness/compare.py`) want a steady caret.
 pub fn noblink() -> bool { std::env::var_os("FDL_NOBLINK").is_some() }
 /// 光标平滑移动: the caret glides to its new place instead of jumping. Off under
-/// 克制 motion (the 动画 master switch) and under `FDL_NOBLINK`, so a screenshot
-/// comparison never catches the caret mid-glide.
-pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && motion_high() && !noblink() }
-/// 光标呼吸闪烁: the idle caret fades in and out instead of hard-blinking. Same gates.
-pub fn caret_breathing() -> bool { CARET_BREATHING.load(Ordering::Relaxed) && motion_high() && !noblink() }
+/// `FDL_NOBLINK`, so a screenshot comparison never catches the caret mid-glide.
+/// Independent of 外观 › 动画: the switch is the user's own choice.
+pub fn smooth_caret() -> bool { SMOOTH_CARET.load(Ordering::Relaxed) && !noblink() }
+/// 光标呼吸闪烁: the idle caret fades in and out instead of hard-blinking. Same gate.
+pub fn caret_breathing() -> bool { CARET_BREATHING.load(Ordering::Relaxed) && !noblink() }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
 /// `localized_format!` for a given language: `zh` / `en` build the two
 /// originals; other languages refill their translation of `template`.
@@ -210,7 +210,7 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
-    /// 光标平滑移动 (smooth caret): the caret glides to its new place; needs 丰富 motion. Off by default.
+    /// 光标平滑移动 (smooth caret): the caret glides to its new place. Off by default.
     #[serde(default)]
     pub smooth_caret: bool,
     /// 光标呼吸闪烁: the idle caret breathes instead of hard-blinking. Off by default.
@@ -1621,26 +1621,12 @@ impl Workspace {
             ].into_iter().chain((p.vim && !cfg!(target_os = "linux")).then(|| {
                 row(tr("自动切换输入法", "Switch input method automatically"), desc(tr("离开插入模式时切到英文输入，回到插入模式时切回来。", "Switches to English input outside Insert mode and back when you insert.")),
                     switch("pref-vim-ime", p.vim_ime).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim_ime = !p.vim_ime, cx)))).into_any_element()
-            })).chain({
-                // 光标平滑移动 / 光标呼吸闪烁: both need 丰富 motion; under 克制 they are
-                // greyed out (never "on but with no effect"), with the reason in the note.
-                let mh = motion_high();
-                let why = tr("（「外观 › 动画」为「克制」时不可用：先选「丰富」。）", " (Unavailable while Appearance › Animation is Low: choose High first.)");
-                let smooth = tr("移动光标时，光标平滑地滑到新位置，而不是瞬间跳过去。", "When the caret moves, it glides to its new place instead of jumping.");
-                let breathe = tr("光标静止时缓慢明暗渐变，而不是直接闪烁。", "When the caret is still, it fades in and out slowly instead of blinking.");
-                let smooth_desc: SharedString = if mh { smooth.into() } else { format!("{smooth}{why}").into() };
-                let breathe_desc: SharedString = if mh { breathe.into() } else { format!("{breathe}{why}").into() };
-                let mut c1 = div().id("pref-smooth-caret").flex_none().flex().items_center();
-                if mh { c1 = c1.cursor_pointer().on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smooth_caret = !p.smooth_caret, cx))); }
-                let mut c2 = div().id("pref-breathing-caret").flex_none().flex().items_center();
-                if mh { c2 = c2.cursor_pointer().on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.caret_breathing = !p.caret_breathing, cx))); }
-                vec![
-                    row(tr("光标平滑移动", "Smooth caret movement"), Some(smooth_desc),
-                        c1.child(Switch::new(p.smooth_caret && mh).keyed("pref-smooth-caret").disabled(!mh))).into_any_element(),
-                    row(tr("光标呼吸闪烁", "Breathing caret"), Some(breathe_desc),
-                        c2.child(Switch::new(p.caret_breathing && mh).keyed("pref-breathing-caret").disabled(!mh))).into_any_element(),
-                ].into_iter()
-            }).collect()))
+            })).chain([
+                row(tr("光标平滑移动", "Smooth caret movement"), desc(tr("移动光标时，光标平滑地滑到新位置，而不是瞬间跳过去。", "When the caret moves, it glides to its new place instead of jumping.")),
+                    switch("pref-smooth-caret", p.smooth_caret).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.smooth_caret = !p.smooth_caret, cx)))).into_any_element(),
+                row(tr("光标呼吸闪烁", "Breathing caret"), desc(tr("光标静止时缓慢明暗渐变，而不是直接闪烁。", "When the caret is still, it fades in and out slowly instead of blinking.")),
+                    switch("pref-breathing-caret", p.caret_breathing).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.caret_breathing = !p.caret_breathing, cx)))).into_any_element(),
+            ]).collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.

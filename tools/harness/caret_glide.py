@@ -12,7 +12,7 @@ pixel comparisons), and the `nobl` case checks that.
 Cases: glide (a jump eases over several frames, starting from the old place and
 ending on the new line), instant (with only breathing on, the overlay draws the
 caret on the new line at once: no glide), breath (the resting caret fades between
-bright and dim, and stays lit while it moves), nobl (FDL_NOBLINK switches both off).
+bright and dim, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working).
 """
 import json
 import os
@@ -28,13 +28,13 @@ doc_id = "aaaaaaaa-0000-0000-0000-000000000002"
 W, H = 1200, 900
 
 
-def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light"):
+def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light", motion="high"):
     source = work / (name + "-source")
     (source / "docs").mkdir(parents=True)
     (source / "index.json").write_text(json.dumps({doc_id: {"created": 1, "modified": 1, "opened": 1}}))
     (source / "preferences.json").write_text(json.dumps({
         "theme": "craft", "appearance": appearance, "english": True, "seen_version": "9.9.9",
-        "auto_update": False, "quick_hotkey": False, "motion": "high",
+        "auto_update": False, "quick_hotkey": False, "motion": motion,
         "smooth_caret": smooth, "caret_breathing": breathing,
     }))
     xml = '<title>Caret</title>\n'
@@ -130,6 +130,16 @@ def case_nobl():
     assert len(draws) == 0, f"the overlay drew with FDL_NOBLINK set ({len(draws)} draws); see {f}"
     assert nons >= 6, f"caretdraw never ran; see {f}"
     print("nobl: overlay off, %d caretdraw none" % nons)
+
+
+def case_calm():
+    # The two switches are the user's own choice: 外观 › 动画 = 克制 does not turn them off.
+    draws, nons, _, f = run("calm", jump_steps(samples=4), smooth=False, breathing=True, motion="")
+    assert nons == 0 and len(draws) >= 4, f"no overlay caret under 克制 motion ({len(draws)} draws, {nons} none); see {f}"
+    n_breath = len(draws)
+    draws, nons, _, f = run("calm-glide", jump_steps(samples=4), smooth=True, breathing=False, motion="")
+    assert nons == 0 and len(draws) >= 4, f"no overlay caret under 克制 motion with smooth on ({len(draws)} draws, {nons} none); see {f}"
+    print("calm: overlay drew under 克制 motion, %d (breathing) + %d (smooth) draws" % (n_breath, len(draws)))
 
 
 CASES = {n[5:]: f for n, f in globals().items() if n.startswith("case_")}
