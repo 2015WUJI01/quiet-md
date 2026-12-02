@@ -11,7 +11,7 @@ pixel comparisons), and the `nobl` case checks that.
 
 Cases: instant (with only breathing on, the overlay draws the
 caret on the new line at once: no glide), breath (the resting caret fades between
-bright and dark on plateaus, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working), scroll (a page scrolling under a resting caret moves it with the page: no glide).
+bright and dark on plateaus, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working), scroll (a page scrolling under a resting caret moves it with the page: no glide), aligned (an empty centred / right-aligned paragraph keeps its caret there).
 
 The glide itself (how long, how it eases) is judged by eye: a click or a wheel step draws
 all its frames before it returns, so no step can catch it half way.
@@ -30,7 +30,7 @@ doc_id = "aaaaaaaa-0000-0000-0000-000000000002"
 W, H = 1200, 900
 
 
-def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light", motion="high"):
+def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light", motion="high", body=None):
     source = work / (name + "-source")
     (source / "docs").mkdir(parents=True)
     (source / "index.json").write_text(json.dumps({doc_id: {"created": 1, "modified": 1, "opened": 1}}))
@@ -40,7 +40,7 @@ def fixture(name, smooth=True, breathing=False, paragraphs=80, appearance="light
         "smooth_caret": smooth, "caret_breathing": breathing,
     }))
     xml = '<title>Caret</title>\n'
-    xml += ''.join(f'<p>Paragraph {i:03d}</p>\n' for i in range(paragraphs))
+    xml += body if body is not None else ''.join(f'<p>Paragraph {i:03d}</p>\n' for i in range(paragraphs))
     (source / "docs" / f"{doc_id}.xml").write_text(xml)
     return source
 
@@ -135,6 +135,19 @@ def case_scroll():
     assert all(abs(v - d[0]) < 1.5 for v in d[:6]), f"the caret lagged while the page scrolled ({y}); see {f}"
     assert abs(d[6]) < 1, f"the caret kept moving after the wheel stopped ({y}); see {f}"
     print("scroll: y %s, step %.1f, glides %s" % ([round(v) for v in y], d[0], glides))
+
+
+def case_aligned():
+    # An empty centred / right-aligned paragraph keeps its caret at the centre / right edge, as
+    # the inline caret draws it, not at the left edge.
+    body = '<p>first</p>\n<p align="center"></p>\n<p align="right"></p>\n<p>last</p>\n'
+    steps = "click 600 170\nwait 300\ncaretdraw\nkey down\nwait 100\ncaretdraw\nkey down\nwait 100\ncaretdraw\n"
+    draws, nons, _, f = run("aligned", steps, smooth=False, breathing=True, body=body)
+    assert nons == 0 and len(draws) == 3, f"expected 3 overlay samples, got {len(draws)} ({nons} none); see {f}"
+    left, centre, right = (d[0] for d in draws)
+    assert centre > left + 100, f"the centred empty paragraph's caret sits at the left ({left:.0f} -> {centre:.0f}); see {f}"
+    assert right > centre + 100, f"the right-aligned empty paragraph's caret is not at the right ({centre:.0f} -> {right:.0f}); see {f}"
+    print("aligned: x %.0f (left) -> %.0f (centre) -> %.0f (right)" % (left, centre, right))
 
 
 def case_calm():
