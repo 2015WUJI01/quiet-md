@@ -235,6 +235,10 @@ pub struct Editor {
     pub(super) caret_active_at: web_time::Instant,
     /// 光标呼吸闪烁: wakes the page at the next phase edge while the caret rests on a plateau.
     pub(super) caret_wake: Option<Task<()>>,
+    /// 光标平滑移动: the caret's place in the text (block, offset, drawn at the row end) and the rect it
+    /// aimed at last frame. Same place with a new rect means the page scrolled or settled: the glide
+    /// follows the page instead of starting over.
+    pub(super) caret_at: Option<(BlockId, usize, bool, Bounds<Pixels>)>,
     pub slash: Option<Slash>,
     pub menu: Option<Menu>,
     pub menu_hovered: bool,
@@ -528,6 +532,7 @@ impl Editor {
             caret_glide: None,
             caret_active_at: web_time::Instant::now(),
             caret_wake: None,
+            caret_at: None,
             slash: None,
             menu: None,
             menu_hovered: false,
@@ -695,6 +700,7 @@ impl Editor {
         // A new document (or a fresh parse): no glide across from the old caret's spot.
         self.caret_drawn = None;
         self.caret_glide = None;
+        self.caret_at = None;
         // A caret kept inside code folded meanwhile would open it again.
         let at = self.core.sel.head.block;
         if self.core.block(at).is_some_and(|b| b.folded && matches!(b.kind, crate::model::BlockKind::Code { .. })) { self.core.select_block(at); }

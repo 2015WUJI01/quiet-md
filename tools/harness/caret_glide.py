@@ -12,7 +12,7 @@ pixel comparisons), and the `nobl` case checks that.
 Cases: glide (a jump eases over several frames, starting from the old place and
 ending on the new line), instant (with only breathing on, the overlay draws the
 caret on the new line at once: no glide), breath (the resting caret fades between
-bright and dim, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working).
+bright and dim, and stays lit while it moves), nobl (FDL_NOBLINK switches both off), calm (外观 › 动画 = 克制 leaves both switches working), scroll (a page scrolling under a resting caret moves it with the page: no glide).
 """
 import json
 import os
@@ -130,6 +130,25 @@ def case_nobl():
     assert len(draws) == 0, f"the overlay drew with FDL_NOBLINK set ({len(draws)} draws); see {f}"
     assert nons >= 6, f"caretdraw never ran; see {f}"
     print("nobl: overlay off, %d caretdraw none" % nons)
+
+
+def case_scroll():
+    # A page scrolling under a resting caret is no caret move: the drawn caret follows the
+    # page (the same shift every wheel step) and no glide starts. The steps draw their frames
+    # before returning, so a glide can't be caught half way; the probe's glide count can.
+    steps = "click 600 300\nwait 400\ncaretdraw\n"
+    steps += "".join("wheel 600 500 30\nwait 16\ncaretdraw\n" for _ in range(6))
+    steps += "wait 400\ncaretdraw\n"
+    draws, nons, log, f = run("scroll", steps, smooth=True, breathing=False)
+    assert nons == 0 and len(draws) == 8, f"expected 8 overlay samples, got {len(draws)} ({nons} none); see {f}"
+    glides = [int(g) for g in re.findall(r"caretdraw [^\n]* glides=(\d+)", log)]
+    assert glides and glides[-1] == glides[0], f"scrolling started a glide ({glides}); see {f}"
+    y = ys(draws)
+    d = [b - a for a, b in zip(y, y[1:])]
+    assert abs(d[0]) >= 10, f"the caret did not follow the first wheel step ({y}); see {f}"
+    assert all(abs(v - d[0]) < 1.5 for v in d[:6]), f"the caret lagged while the page scrolled ({y}); see {f}"
+    assert abs(d[6]) < 1, f"the caret kept moving after the wheel stopped ({y}); see {f}"
+    print("scroll: y %s, step %.1f, glides %s" % ([round(v) for v in y], d[0], glides))
 
 
 def case_calm():

@@ -1475,8 +1475,9 @@ impl Editor {
     /// (window coords) and the opacity it used, so a glide or the breathing can be
     /// seen mid-flight. `None` when the overlay is not drawing the caret.
     #[cfg(feature = "devtools")]
-    pub fn caret_drawn_probe(&self) -> Option<(f32, f32, f32, f32, f32)> {
-        self.caret_drawn.map(|(b, a)| (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height), a))
+    pub fn caret_drawn_probe(&self) -> Option<(f32, f32, f32, f32, f32, u32)> {
+        let glides = CARET_GLIDES.load(std::sync::atomic::Ordering::Relaxed);
+        self.caret_drawn.map(|(b, a)| (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height), a, glides))
     }
 
     /// 段落聚焦: the rows that stay clear, first to last (the title is row 0):
@@ -1670,6 +1671,7 @@ impl Editor {
         let breathe = crate::settings::caret_breathing();
         if !(smooth || breathe) || !self.caret_overlay() || !self.focus.is_focused(window) {
             self.caret_glide = None;
+            self.caret_at = None;
             // While an IME composes, the inline caret follows the pre-edit text; track it so the
             // commit glides from the end of the pre-edit text, not from where the composition began.
             if self.marked.is_some() && let Some(t) = self.caret_target_rect() { self.caret_drawn = Some((t, 1.)); }
@@ -1679,6 +1681,16 @@ impl Editor {
         let view = self.list.viewport_bounds();
         let now = web_time::Instant::now();
         let gliding = smooth && !self.typewriter_on();
+
+        // The caret is where it was in the text: the page scrolled or settled under it, which is
+        // no move. A glide in flight follows the page; none starts.
+        let h = self.core.sel.head;
+        let key = (h.block, h.offset, self.caret_row_end == Some((h.block, h.offset)));
+        let steady = self.caret_at.filter(|a| (a.0, a.1, a.2) == key).map(|a| a.3);
+        if let Some(prev) = steady && let Some(g) = &mut self.caret_glide {
+            g.from.origin += target.origin - prev.origin;
+        }
+        self.caret_at = Some((key.0, key.1, key.2, target));
 
         // Where to draw this frame: the glide's eased point, or straight at the target.
         let mut draw = target;
@@ -1690,12 +1702,14 @@ impl Editor {
                 } else {
                     draw = lerp_bounds(g.from, target, 1. - (1. - k).powi(3));
                 }
-            } else if let Some((last, _)) = self.caret_drawn
+            } else if steady.is_none() && let Some((last, _)) = self.caret_drawn
                 && caret_moved(last, target)
             {
                 let (from, dist) = glide_start(last, target, view);
                 let dur = (0.070 + 0.050 * (dist / f32::from(view.size.height).max(1.)).clamp(0., 1.)).min(0.120);
                 self.caret_glide = Some(CaretGlide { from, started: now, duration: dur });
+                #[cfg(feature = "devtools")]
+                CARET_GLIDES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 draw = from;
             }
         } else {
@@ -2095,6 +2109,11 @@ impl Editor {
 }
 
 // ---- 光标平滑移动 / 光标呼吸闪烁: geometry helpers
+
+/// Glides started so far, for the `caretdraw` probe: a page scrolling under a resting
+/// caret must not start one.
+#[cfg(feature = "devtools")]
+static CARET_GLIDES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Whether the caret moved enough since last frame to start a glide (sub-pixel
 /// layout jitter, e.g. an image settling, must not).
