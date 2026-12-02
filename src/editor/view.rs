@@ -231,8 +231,10 @@ pub struct Editor {
     pub(super) caret_drawn: Option<(Bounds<Pixels>, f32)>,
     /// 光标平滑移动: the glide in flight, if any.
     pub(super) caret_glide: Option<CaretGlide>,
-    /// 光标呼吸闪烁: when the caret last moved or a key landed (breathing waits 500ms of rest).
+    /// 光标呼吸闪烁: when the caret last moved or a key landed; the breath restarts fully lit from here.
     pub(super) caret_active_at: web_time::Instant,
+    /// 光标呼吸闪烁: wakes the page at the next phase edge while the caret rests on a plateau.
+    pub(super) caret_wake: Option<Task<()>>,
     pub slash: Option<Slash>,
     pub menu: Option<Menu>,
     pub menu_hovered: bool,
@@ -525,6 +527,7 @@ impl Editor {
             caret_drawn: None,
             caret_glide: None,
             caret_active_at: web_time::Instant::now(),
+            caret_wake: None,
             slash: None,
             menu: None,
             menu_hovered: false,

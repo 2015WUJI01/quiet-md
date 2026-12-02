@@ -113,11 +113,14 @@ def case_breath():
     assert nons == 0 and len(draws) >= 16, f"no overlay caret drawn ({len(draws)} draws); see {f}"
     rest = [d[4] for d in draws[:-1]]
     lo, hi = min(rest), max(rest)
-    assert hi > 0.9, f"the caret never came back to full opacity (max {hi:.2f}); see {f}"
-    assert lo < 0.72, f"the resting caret never faded (min {lo:.2f}); see {f}"
-    assert hi - lo > 0.35, f"the breathing was too shallow ({lo:.2f}..{hi:.2f}); see {f}"
+    # A trapezoid wave: it rests lit (1.0) and dark (~0.02) on plateaus, so most samples sit at one of the two.
+    assert hi > 0.95, f"the caret never came back to full opacity (max {hi:.2f}); see {f}"
+    assert lo < 0.08, f"the resting caret never went dark (min {lo:.2f}); see {f}"
+    lit = sum(a > 0.95 for a in rest)
+    dark = sum(a < 0.08 for a in rest)
+    assert lit >= 3 and dark >= 3, f"no plateaus: {lit} lit, {dark} dark samples of {len(rest)}; see {f}"
     assert draws[-1][4] > 0.92, f"the caret wasn't lit while moving (opacity {draws[-1][4]:.2f}); see {f}"
-    print("breath: %.2f..%.2f, moving %.2f" % (lo, hi, draws[-1][4]))
+    print("breath: %.2f..%.2f, %d lit / %d dark, moving %.2f" % (lo, hi, lit, dark, draws[-1][4]))
 
 
 def case_nobl():

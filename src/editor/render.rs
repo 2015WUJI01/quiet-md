@@ -1700,16 +1700,23 @@ impl Editor {
         }
         if self.caret_glide.is_some() { window.request_animation_frame(); }
 
-        // Breathing: at rest the opacity fades between 1.0 and 0.35 on a ~1.2s sine,
-        // starting 500ms after the last move or keystroke; moving or typing keeps it
-        // lit. Frames keep coming so the fade animates.
+        // Breathing: a trapezoid wave restarting fully lit at the last move or keystroke.
+        // Only the fades ask for frames; on a plateau a timer wakes the page at the next edge.
         let mut opacity = 1.0f32;
         if breathe && self.caret_glide.is_none() {
-            let idle = (now - self.caret_active_at).as_secs_f32();
-            if idle > 0.5 {
-                opacity = 0.675 + 0.325 * (((idle - 0.5) / 1.2) * std::f32::consts::TAU).cos();
+            let (a, wake) = breath_phase((now - self.caret_active_at).as_secs_f32() * 1000.);
+            opacity = a;
+            match wake {
+                None => { self.caret_wake = None; window.request_animation_frame(); }
+                Some(ms) => {
+                    self.caret_wake = Some(_cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs_f32(ms / 1000.)).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    }));
+                }
             }
-            window.request_animation_frame();
+        } else {
+            self.caret_wake = None;
         }
 
         // Without breathing, the blink task toggles `caret_visible`; a caret mid-glide stays lit.
@@ -2091,6 +2098,24 @@ impl Editor {
 fn caret_moved(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     let d = |x: Pixels, y: Pixels| (f32::from(x) - f32::from(y)).abs();
     d(a.left(), b.left()) > 0.5 || d(a.top(), b.top()) > 0.5 || d(a.size.height, b.size.height) > 0.5
+}
+
+/// 光标呼吸闪烁: a trapezoid wave, period 1100ms: 40% lit, 10% fade out (smoothstep),
+/// 40% dark, 10% fade in; `t_ms` counts from the last caret activity, so it starts lit.
+/// Returns the opacity and, on a plateau, the ms until the next edge (no frames needed
+/// until then); `None` while fading.
+fn breath_phase(t_ms: f32) -> (f32, Option<f32>) {
+    const T: f32 = 1100.;
+    const ON: f32 = 0.40;
+    const FADE: f32 = 0.10;
+    const MIN: f32 = 0.02;
+    let smooth = |x: f32| { let x = x.clamp(0., 1.); x * x * (3. - 2. * x) };
+    let p = (t_ms % T) / T;
+    let (k, wake) = if p < ON { (1., Some((ON - p) * T)) }
+        else if p < ON + FADE { (1. - smooth((p - ON) / FADE), None) }
+        else if p < 1. - FADE { (0., Some((1. - FADE - p) * T)) }
+        else { (smooth((p - (1. - FADE)) / FADE), None) };
+    (MIN + (1. - MIN) * k, wake)
 }
 
 fn lerp_bounds(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
@@ -2892,5 +2917,25 @@ fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> D
         }
         let indent = theme::style().num("list.indent");
         div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::breath_phase;
+
+    #[test]
+    fn breath_is_lit_then_dark_and_wakes_only_on_plateaus() {
+        let (a, w) = breath_phase(0.);
+        assert!((a - 1.).abs() < 1e-6 && (w.unwrap() - 440.).abs() < 1e-3);
+        assert!(breath_phase(439.).0 > 0.99);
+        let (mid, w) = breath_phase(495.);
+        assert!(w.is_none() && mid > 0.3 && mid < 0.7);
+        let (dark, w) = breath_phase(700.);
+        assert!((dark - 0.02).abs() < 1e-6 && (w.unwrap() - 290.).abs() < 1e-3);
+        assert!(breath_phase(1045.).1.is_none());
+        assert!(breath_phase(1100. + 10.).0 > 0.99);
+        let mut prev = 1.;
+        for t in (440..550).step_by(5) { let a = breath_phase(t as f32).0; assert!(a <= prev + 1e-6); prev = a; }
     }
 }
