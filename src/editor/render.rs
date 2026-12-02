@@ -2100,21 +2100,22 @@ fn caret_moved(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
     d(a.left(), b.left()) > 0.5 || d(a.top(), b.top()) > 0.5 || d(a.size.height, b.size.height) > 0.5
 }
 
-/// 光标呼吸闪烁: a trapezoid wave, period 1100ms: 40% lit, 10% fade out (smoothstep),
-/// 40% dark, 10% fade in; `t_ms` counts from the last caret activity, so it starts lit.
-/// Returns the opacity and, on a plateau, the ms until the next edge (no frames needed
-/// until then); `None` while fading.
+/// 光标呼吸闪烁: a trapezoid wave, period 1140ms: 480ms lit, 110ms smoothstep fade out,
+/// 440ms dark, 110ms fade in; `t_ms` counts from the last caret activity, so it starts
+/// lit. Returns the opacity and, on a plateau, the ms until the next edge (no frames
+/// needed until then); `None` while fading.
 fn breath_phase(t_ms: f32) -> (f32, Option<f32>) {
-    const T: f32 = 1100.;
-    const ON: f32 = 0.40;
-    const FADE: f32 = 0.10;
+    const LIT: f32 = 480.;
+    const FADE: f32 = 110.;
+    const DARK: f32 = 440.;
+    const T: f32 = LIT + FADE + DARK + FADE;
     const MIN: f32 = 0.02;
     let smooth = |x: f32| { let x = x.clamp(0., 1.); x * x * (3. - 2. * x) };
-    let p = (t_ms % T) / T;
-    let (k, wake) = if p < ON { (1., Some((ON - p) * T)) }
-        else if p < ON + FADE { (1. - smooth((p - ON) / FADE), None) }
-        else if p < 1. - FADE { (0., Some((1. - FADE - p) * T)) }
-        else { (smooth((p - (1. - FADE)) / FADE), None) };
+    let t = t_ms % T;
+    let (k, wake) = if t < LIT { (1., Some(LIT - t)) }
+        else if t < LIT + FADE { (1. - smooth((t - LIT) / FADE), None) }
+        else if t < LIT + FADE + DARK { (0., Some(LIT + FADE + DARK - t)) }
+        else { (smooth((t - LIT - FADE - DARK) / FADE), None) };
     (MIN + (1. - MIN) * k, wake)
 }
 
@@ -2927,15 +2928,15 @@ mod caret_tests {
     #[test]
     fn breath_is_lit_then_dark_and_wakes_only_on_plateaus() {
         let (a, w) = breath_phase(0.);
-        assert!((a - 1.).abs() < 1e-6 && (w.unwrap() - 440.).abs() < 1e-3);
-        assert!(breath_phase(439.).0 > 0.99);
-        let (mid, w) = breath_phase(495.);
+        assert!((a - 1.).abs() < 1e-6 && (w.unwrap() - 480.).abs() < 1e-3);
+        assert!(breath_phase(479.).0 > 0.99);
+        let (mid, w) = breath_phase(535.);
         assert!(w.is_none() && mid > 0.3 && mid < 0.7);
         let (dark, w) = breath_phase(700.);
-        assert!((dark - 0.02).abs() < 1e-6 && (w.unwrap() - 290.).abs() < 1e-3);
-        assert!(breath_phase(1045.).1.is_none());
-        assert!(breath_phase(1100. + 10.).0 > 0.99);
+        assert!((dark - 0.02).abs() < 1e-6 && (w.unwrap() - 330.).abs() < 1e-3);
+        assert!(breath_phase(1085.).1.is_none());
+        assert!(breath_phase(1140. + 10.).0 > 0.99);
         let mut prev = 1.;
-        for t in (440..550).step_by(5) { let a = breath_phase(t as f32).0; assert!(a <= prev + 1e-6); prev = a; }
+        for t in (480..590).step_by(5) { let a = breath_phase(t as f32).0; assert!(a <= prev + 1e-6); prev = a; }
     }
 }
