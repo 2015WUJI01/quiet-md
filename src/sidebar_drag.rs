@@ -496,19 +496,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The row the selection pill sits on: the open doc, or the open folder.
-    fn sidebar_pick(&self) -> Option<String> {
-        match self.view {
-            crate::app::View::Doc => self.current.as_deref().map(|id| self.row_of(id)),
-            crate::app::View::Folder => self.folder_current.clone(),
-            _ => None,
-        }
-    }
+    /// The row the selection pill sits on: the open doc, or the open folder; inside folded
+    /// folders, the outermost folded one holding it (`here_row`, #556).
+    fn sidebar_pick(&self) -> Option<String> { self.sidebar_here.clone() }
 
     pub(crate) fn render_folder_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         self.project_folder_drop();
+        self.update_sidebar_here();
         let rows = self.drag_rows();
         let g = group_gaps(&rows);
         let width = self.sidebar_w(window) - 2. * crate::sidebar::SB_X;
@@ -917,6 +913,8 @@ impl Workspace {
                 // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
                 for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             } else if !self.open_folder(id, window, cx) { return; }
+            // Its own row clicked: opened and unfolded (opening a folder elsewhere leaves the tree, #556).
+            else { self.expanded.insert(id.to_string()); }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
         } else { self.open(id, window, cx); }

@@ -1118,6 +1118,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("焦点移到下一个区域", "Chuyển tiêu điểm sang vùng tiếp theo"),
     ("焦点移到上一个区域", "Chuyển tiêu điểm sang vùng trước"),
     ("展开 / 收起侧栏", "Hiện / ẩn thanh bên"),
+    ("在侧栏中显示", "Hiện trong thanh bên"),
     ("查看快捷键", "Xem phím tắt"),
     ("打开 Markdown 文件", "Mở tệp Markdown"),
     ("导入文档", "Nhập tài liệu"),
@@ -1638,4 +1639,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制一份进来，原文件夹保持原样", "Sao chép vào; thư mục gốc giữ nguyên"),
     ("无法完成更新", "Không thể hoàn tất cập nhật"),
     ("下载新版本", "Tải xuống"),
+    ("复制路径", "Sao chép đường dẫn"),
+    ("复制相对路径", "Sao chép đường dẫn tương đối"),
+    ("已复制路径", "Đã sao chép đường dẫn"),
+    ("已复制相对路径", "Đã sao chép đường dẫn tương đối"),
 ];

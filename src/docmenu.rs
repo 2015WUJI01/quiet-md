@@ -256,7 +256,7 @@ impl Workspace {
                 }
                 // the copy is on disk and the window's: the task is over, so opening it (`save_before`) isn't held back
                 drop(task_guard);
-                if open && let [new] = &made[..] { w.open_beside(new, keys, window, cx); }
+                if open && let [new] = &made[..] { w.reveal_in_tree(new); w.open_beside(new, keys, window, cx); }
                 cx.notify();
             });
         }).detach();

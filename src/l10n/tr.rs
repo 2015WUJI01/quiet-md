@@ -673,6 +673,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("进入 / 退出全屏", "Tam ekrana geç / çık"),
     ("打开设置", "Ayarları aç"),
     ("展开 / 收起侧栏", "Kenar çubuğunu göster / gizle"),
+    ("在侧栏中显示", "Kenar çubuğunda göster"),
     ("查看快捷键", "Kısayolları göster"),
     ("焦点移到下一个区域", "Odağı sonraki bölüme taşı"),
     ("焦点移到上一个区域", "Odağı önceki bölüme taşı"),
@@ -1638,4 +1639,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Git"),
     ("后退", "Geri"),
     ("前进", "İleri"),
+    ("复制路径", "Yolu kopyala"),
+    ("复制相对路径", "Göreli yolu kopyala"),
+    ("已复制路径", "Yol kopyalandı"),
+    ("已复制相对路径", "Göreli yol kopyalandı"),
 ];

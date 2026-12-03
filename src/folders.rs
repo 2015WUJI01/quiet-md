@@ -59,7 +59,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
@@ -83,7 +83,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -106,7 +106,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -128,7 +128,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -176,8 +176,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        self.expanded.insert(id.to_string());
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
@@ -442,6 +441,7 @@ impl Workspace {
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
             .child(row("fr-move", "folder-input", tr("移动到", "Move to")).on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))))
             .when_some(self.store.folder_dir(Some(&m.id)), |d, dir| d.child(row("fr-reveal", "folder", crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&dir); cx.notify(); }))))
+            .children(crate::copy_path::items(&m.id, true, cx))
             .child(row("fr-delete", "bin", tr("删除", "Delete")).on_click(cx.listener(move |w, _, _, cx| w.ask_delete(&del, cx))))))
             .with_priority(2).into_any_element()]
     }

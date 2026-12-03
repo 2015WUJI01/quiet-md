@@ -23,7 +23,7 @@ use web_time::Instant;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAVE_MAX_DELAY: Duration = Duration::from_secs(2);
 
-actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
+actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
     HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode]);
 // A confirmation dialog's keys, in its own key context: ↩ is the action button, Esc 取消.
 actions!(confirm, [ConfirmOk, ConfirmCancel]);
@@ -176,6 +176,9 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 MenuItem::action(tr("实际大小", "Actual Size"), crate::zoom::ResetTextZoom),
                 MenuItem::separator(),
                 MenuItem::action(tr("切换深色 / 浅色", "Toggle Dark Mode"), ToggleDarkMode),
+                MenuItem::separator(),
+                // Opening a page leaves the sidebar's folders as they are (#556); this unfolds them to it.
+                MenuItem::action(tr("在侧栏中显示", "Reveal in Sidebar"), RevealInSidebar),
             ],
             disabled: false,
         },
@@ -207,6 +210,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
+        KeyBinding::new("cmd-shift-b", RevealInSidebar, None),
+        KeyBinding::new(crate::copy_path::KEYS[0], crate::copy_path::CopyPath, None),
+        KeyBinding::new(crate::copy_path::KEYS[1], crate::copy_path::CopyRelativePath, None),
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
         KeyBinding::new("cmd-shift-h", ReplaceInDoc, None),
@@ -516,6 +522,10 @@ pub struct Workspace {
     pub folded_tops: std::collections::HashSet<String>,
     /// Expanded pages of the 我的文档 tree.
     pub expanded: HashSet<String>,
+    /// The folded folder the sidebar marks for an open page hidden in it (`here_row`), worked out
+    /// once a frame, and what it was worked out from.
+    pub(crate) sidebar_here: Option<String>,
+    pub(crate) here_from: Option<(View, Option<String>, Option<String>, u64, HashSet<String>)>,
     /// Where a drag from the Finder would land in the sidebar.
     pub sidebar_drop: Option<crate::sidebar_drop::SidebarDropAt>,
     pub move_dlg: Option<crate::tree::MoveDialog>,
@@ -860,6 +870,8 @@ impl Workspace {
             folded: [false; 3],
             folded_tops: Default::default(),
             expanded: HashSet::new(),
+            sidebar_here: None,
+            here_from: None,
             sidebar_drop: None,
             move_dlg: None,
             export_md: None,
@@ -883,7 +895,7 @@ impl Workspace {
         // site's live demo always starts on the default folder, so visitors see the whole
         // notebook first.
         match document {
-            Some(id) => ws.open(&id, window, cx),
+            Some(id) => { ws.reveal_in_tree(&id); ws.open(&id, window, cx); }
             None if quick => ws.new_quick_note(window, cx),
             // Still listing: the default page (under the loading layer) until it is done; the
             // window's keys work meanwhile (⌘N and search say it is still loading).
@@ -906,7 +918,8 @@ impl Workspace {
             .or_else(|| self.default_folder().and_then(|row| self.level_entries(Some(&row)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone())))
             .or_else(|| self.entries.iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone()));
         match id {
-            Some(id) => self.open(&id, window, cx),
+            // The tree isn't kept between launches: the window starts with the way to its page unfolded.
+            Some(id) => { self.reveal_in_tree(&id); self.open(&id, window, cx); }
             None => self.view = View::Default,
         }
     }
@@ -1280,7 +1293,7 @@ impl Workspace {
         if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.adopt_remote(cx)); }
         crate::quick_note::used(id, cx);
         self.nav.visit(id);
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556): a hidden page marks its folded folder (`here_row`).
         self.sync_sub_pages(cx);
         self.status = SaveStatus::Idle;
         self.row_menu = None;
@@ -2511,6 +2524,9 @@ impl Render for Workspace {
                 let open = !w.sidebar_open;
                 w.set_sidebar(open, cx);
             }))
+            .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
+            .on_action(cx.listener(|w, _: &crate::copy_path::CopyPath, _, cx| w.copy_current_path(false, cx)))
+            .on_action(cx.listener(|w, _: &crate::copy_path::CopyRelativePath, _, cx| w.copy_current_path(true, cx)))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| {
                 if w.editor.as_ref().is_some_and(|e| e.update(cx, |e, cx| e.open_mindmap_find(false, window, cx))) { return; }
                 w.find_in_doc(false, window, cx);

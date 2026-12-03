@@ -666,6 +666,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("进入 / 退出全屏", "Activar / salir de pantalla completa"),
     ("打开设置", "Abrir Ajustes"),
     ("展开 / 收起侧栏", "Mostrar / ocultar barra lateral"),
+    ("在侧栏中显示", "Mostrar en la barra lateral"),
     ("查看快捷键", "Ver atajos"),
     ("焦点移到下一个区域", "Enfocar el área siguiente"),
     ("焦点移到上一个区域", "Enfocar el área anterior"),
@@ -1627,4 +1628,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Ir"),
     ("后退", "Atrás"),
     ("前进", "Adelante"),
+    ("复制路径", "Copiar ruta"),
+    ("复制相对路径", "Copiar ruta relativa"),
+    ("已复制路径", "Ruta copiada"),
+    ("已复制相对路径", "Ruta relativa copiada"),
 ];
