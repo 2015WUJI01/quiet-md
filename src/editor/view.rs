@@ -2078,8 +2078,37 @@ impl Editor {
         }
     }
 
+    /// 算式预览: the result to show in grey after the `=` at the caret, and the
+    /// text Tab writes in. `None` unless the settings allow it and nothing else
+    /// is going on — 代码块、只读、Vim 的普通/可视模式、块选择、组字中都不算.
+    pub(super) fn calc_preview(&self, focused: bool) -> Option<(BlockId, usize, String)> {
+        if !focused || !crate::settings::calc_preview() || self.read_only || self.marked.is_some() || self.vim_block_caret() {
+            return None;
+        }
+        let core = &self.core;
+        if core.in_block_mode() || core.cell_sel.is_some() || !core.sel.is_collapsed() {
+            return None;
+        }
+        let h = core.sel.head;
+        let text = core.text_of(h.block)?;
+        if core.is_code(h.block) || text.marks_at(h.offset).code {
+            return None;
+        }
+        let options = fdl_core::calc::Options { lenient: crate::settings::calc_lenient(), numbers: crate::settings::calc_numbers() };
+        let p = fdl_core::calc::preview(&text.text, h.offset, options)?;
+        Some((h.block, p.at, p.text))
+    }
+
     fn on_tab(&mut self, _: &k::Tab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
+            return;
+        }
+        // 算式预览: Tab writes the result in, where the grey text already showed
+        // it. Its own undo step, so ⌘Z takes back the number and leaves the `=`.
+        if let Some((_, _, result)) = self.calc_preview(self.focus.is_focused(window)) {
+            self.core.break_coalescing();
+            self.core.insert_text(&result);
+            self.changed(window, cx);
             return;
         }
         if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {

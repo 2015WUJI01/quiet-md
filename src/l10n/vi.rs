@@ -1666,4 +1666,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在正文旁显示标题目录。", "Hiển thị các tiêu đề bên cạnh văn bản."),
     ("显示 / 隐藏 Quiet", "Hiện / ẩn Quiet"),
     ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Hãy đổi phím tắt toàn cục Hiện / ẩn Quiet trước"),
+    ("算式预览", "Xem trước phép tính"),
+    ("在算式后面打一个等号，用灰字显示结果；按 Tab 把它写进正文。灰字不算正文，不会被保存、复制或导出。", "Gõ = sau một biểu thức để thấy kết quả bằng chữ xám; Tab ghi nó vào văn bản. Chữ xám không thuộc về ghi chú: không được lưu, sao chép hay xuất ra."),
+    ("允许 x、×、÷ 作乘除号", "Cho phép x, × và ÷ làm dấu tính"),
+    ("打开后 `3.14x100`、`6÷2` 都能算；关闭时只识别 * / ^ + - 和括号。", "Khi bật, `3.14x100` và `6÷2` cũng được tính; khi tắt chỉ có * / ^ + - và ngoặc."),
+    ("数字写法", "Cách viết số"),
+    ("算式预览里的千分位与小数点，不影响数据表；上屏的文字与预览一致。", "Dấu phân cách hàng nghìn và dấu thập phân trong xem trước; không ảnh hưởng bảng dữ liệu. Chữ mà Tab ghi khớp với xem trước."),
+    ("不使用（1234.5）", "Không dùng (1234.5)"),
+    ("英美式（1,234.5）", "Kiểu Anh (1,234.5)"),
+    ("欧陆式（1.234,5）", "Kiểu Âu (1.234,5)"),
 ];

@@ -8,6 +8,7 @@
 pub mod app_url;
 pub mod block_ref;
 pub mod board;
+pub mod calc;
 pub mod changes;
 pub mod clip_html;
 pub mod data_images;

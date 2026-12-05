@@ -285,6 +285,7 @@ impl R<'_> {
             caret: caret_here.then_some(sel.head.offset),
             caret_row_end: caret_here && self.ed.caret_row_end == Some((id, sel.head.offset)),
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
+            ghost: caret_here.then(|| self.ed.calc_preview(self.focused)).flatten().filter(|(b, _, _)| *b == id).map(|(_, at, text)| (at, text.into())),
             cache: self.cache.clone(),
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
             block_caret: !self.ghost && self.ed.vim_block_caret(),

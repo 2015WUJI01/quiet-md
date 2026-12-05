@@ -364,6 +364,9 @@ pub struct RichTextElement {
     /// at the start of the row below (both are the same text offset).
     pub caret_row_end: bool,
     pub marked: Option<Range<usize>>,
+    /// 算式预览: where the grey result sits and what it says. Painted only — it
+    /// is not in the text, so nothing selects, copies, saves or exports it.
+    pub ghost: Option<(usize, SharedString)>,
     pub cache: LayoutCache,
     pub show_caret: bool,
     /// Vim outside Insert: the caret covers the character under it.
@@ -1330,6 +1333,22 @@ impl Element for RichTextElement {
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             let _ = line.paint_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
+        }
+        // 算式预览: the result of the equation ending at the caret, in the
+        // placeholder grey. Painted rather than laid out (the caret ends its
+        // line, so it covers no text) and kept inside the text column.
+        if let Some((at, ghost)) = &self.ghost
+            && !self.text.is_empty()
+        {
+            let p = layout.position_for(*at);
+            let font = font_for(&self.spec, &Marks::default());
+            let run = TextRun { len: ghost.len(), font, color: Theme::text_placeholder(), background_color: None, underline: None, strikethrough: None };
+            let line = window.text_system().shape_line(ghost.clone(), px(self.spec.size), &[run], None);
+            let w = bounds.right() - p.x;
+            let clip = Bounds::new(point(bounds.left(), p.y), size(if w > px(0.) { w } else { px(0.) }, lh));
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                let _ = line.paint(p, lh, TextAlign::Left, None, window, cx);
+            });
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;

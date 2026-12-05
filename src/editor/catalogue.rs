@@ -234,6 +234,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         caret: None,
         caret_row_end: false,
         marked: None,
+        ghost: None,
         cache: Default::default(),
         show_caret: false,
         block_caret: false,

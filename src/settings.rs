@@ -23,6 +23,10 @@ static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
+static CALC_PREVIEW: AtomicBool = AtomicBool::new(false);
+static CALC_LENIENT: AtomicBool = AtomicBool::new(false);
+/// 数字写法 as an index: 0 plain, 1 英美式, 2 欧陆式.
+static CALC_NUMBERS: AtomicU8 = AtomicU8::new(1);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
@@ -58,6 +62,17 @@ pub fn title_mode() -> u8 { TITLE_MODE.load(Ordering::Relaxed) }
 fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _ => 0 } }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
+/// 算式预览: show a calculation's result in grey after `=` (default off).
+pub fn calc_preview() -> bool { CALC_PREVIEW.load(Ordering::Relaxed) }
+/// 算式预览 › 允许 x、×、÷ 作乘除号.
+pub fn calc_lenient() -> bool { CALC_LENIENT.load(Ordering::Relaxed) }
+/// 算式预览 › 数字写法.
+pub fn calc_numbers() -> fdl_core::calc::Numbers {
+    match CALC_NUMBERS.load(Ordering::Relaxed) { 0 => fdl_core::calc::Numbers::Plain, 2 => fdl_core::calc::Numbers::European, _ => fdl_core::calc::Numbers::English }
+}
+fn calc_numbers_at(key: &str) -> u8 { match key { "plain" => 0, "european" => 2, _ => 1 } }
+/// The stored key of 数字写法 `index` (`1` is 英美式, written as the empty default).
+pub fn calc_numbers_key(index: usize) -> &'static str { ["plain", "", "european"][index.min(2)] }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
 /// `localized_format!` for a given language: `zh` / `en` build the two
 /// originals; other languages refill their translation of `template`.
@@ -223,6 +238,16 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
+    /// 算式预览: a result shown in grey after an equation's `=`, written in with Tab
+    /// (`fdl_core::calc`). Off by default: it changes nothing until it is asked for.
+    #[serde(default)]
+    pub calc_preview: bool,
+    /// 算式预览 › 允许 x、×、÷ 作乘除号. Off: only `* / ^ + - ( )` are operators.
+    #[serde(default)]
+    pub calc_lenient: bool,
+    /// 算式预览 › 数字写法: "plain" or "european"; empty is 英美式 (`1,234.5`).
+    #[serde(default)]
+    pub calc_numbers: String,
 }
 
 /// A week between asks to move the library to real folders.
@@ -261,7 +286,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, calc_preview: false, calc_lenient: false, calc_numbers: String::new() }
     }
 }
 
@@ -346,6 +371,9 @@ fn apply(p: Preferences) {
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
     VIM_IME.store(p.vim_ime, Ordering::Relaxed);
+    CALC_PREVIEW.store(p.calc_preview, Ordering::Relaxed);
+    CALC_LENIENT.store(p.calc_lenient, Ordering::Relaxed);
+    CALC_NUMBERS.store(calc_numbers_at(&p.calc_numbers), Ordering::Relaxed);
     // Before the themes are read (startup) the base comes from `feishu`.
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
@@ -1649,10 +1677,20 @@ impl Workspace {
                     switch("pref-cjk-spacing", p.cjk_spacing).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.cjk_spacing = !p.cjk_spacing, cx)))).into_any_element(),
                 row(tr("Vim 编辑模式", "Vim mode"), Some(tr("在正文里使用 Vim 的按键：普通、插入和可视模式，按 Esc 回到普通模式。按 ⌘⇧J 随时开关。", "Use Vim keys in the document: Normal, Insert and Visual modes; Esc returns to Normal. ⌘⇧J turns it on and off.").replace("⌘⇧J", vim_key).into()),
                     switch("pref-vim", p.vim).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim = !p.vim, cx)))).into_any_element(),
+                row(tr("算式预览", "Calculation preview"), desc(tr("在算式后面打一个等号，用灰字显示结果；按 Tab 把它写进正文。灰字不算正文，不会被保存、复制或导出。", "Type = after an equation to see its result in grey; Tab writes it into the text. The grey text is not part of the note: it is never saved, copied or exported.")),
+                    switch("pref-calc", p.calc_preview).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.calc_preview = !p.calc_preview, cx)))).into_any_element(),
             ].into_iter().chain((p.vim && !cfg!(target_os = "linux")).then(|| {
                 row(tr("自动切换输入法", "Switch input method automatically"), desc(tr("离开插入模式时切到英文输入，回到插入模式时切回来。", "Switches to English input outside Insert mode and back when you insert.")),
                     switch("pref-vim-ime", p.vim_ime).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim_ime = !p.vim_ime, cx)))).into_any_element()
-            })).collect()))
+            })).chain(p.calc_preview.then(|| vec![
+                row(tr("允许 x、×、÷ 作乘除号", "Allow x, × and ÷ as operators"), desc(tr("打开后 `3.14x100`、`6÷2` 都能算；关闭时只识别 * / ^ + - 和括号。", "On: `3.14x100` and `6÷2` are equations too. Off: only * / ^ + - and brackets are.")),
+                    switch("pref-calc-lenient", p.calc_lenient).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.calc_lenient = !p.calc_lenient, cx)))).into_any_element(),
+                row(tr("数字写法", "Number style"), desc(tr("算式预览里的千分位与小数点，不影响数据表；上屏的文字与预览一致。", "Thousands and the decimal point in the preview; tables keep their own. What Tab writes matches the preview.")), {
+                    let sel = match p.calc_numbers.as_str() { "plain" => 0, "european" => 2, _ => 1 };
+                    self.select("calc-numbers", vec![tr("不使用（1234.5）", "None (1234.5)"), tr("英美式（1,234.5）", "English (1,234.5)"), tr("欧陆式（1.234,5）", "European (1.234,5)")], sel,
+                        |w, i, cx| w.set_pref(|p| p.calc_numbers = calc_numbers_key(i).into(), cx), cx)
+                }).into_any_element(),
+            ]).into_iter().flatten()).collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.

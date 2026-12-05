@@ -1666,4 +1666,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在正文旁显示标题目录。", "Başlıkları metnin yanında gösterir."),
     ("显示 / 隐藏 Quiet", "Quiet'i göster / gizle"),
     ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Önce Quiet'i göster / gizle genel kısayolunu değiştirin"),
+    ("算式预览", "Hesap önizlemesi"),
+    ("在算式后面打一个等号，用灰字显示结果；按 Tab 把它写进正文。灰字不算正文，不会被保存、复制或导出。", "Bir ifadenin ardından = yazınca sonucu gri gösterir; Tab yazıya ekler. Gri metin notun parçası değildir: kaydedilmez, kopyalanmaz, dışa aktarılmaz."),
+    ("允许 x、×、÷ 作乘除号", "x, × ve ÷ işaretlerini kullan"),
+    ("打开后 `3.14x100`、`6÷2` 都能算；关闭时只识别 * / ^ + - 和括号。", "Açıkken `3.14x100` ve `6÷2` de hesaplanır; kapalıyken yalnızca * / ^ + - ve parantezler."),
+    ("数字写法", "Sayı yazımı"),
+    ("算式预览里的千分位与小数点，不影响数据表；上屏的文字与预览一致。", "Önizlemedeki binlik ayırıcı ve ondalık virgül; veri tablolarını etkilemez. Tab ile yazılan, önizlemeyle aynıdır."),
+    ("不使用（1234.5）", "Yok (1234.5)"),
+    ("英美式（1,234.5）", "İngiliz (1,234.5)"),
+    ("欧陆式（1.234,5）", "Avrupa (1.234,5)"),
 ];

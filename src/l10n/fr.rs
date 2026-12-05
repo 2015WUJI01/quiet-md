@@ -1666,4 +1666,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在正文旁显示标题目录。", "Affiche les titres à côté du texte."),
     ("显示 / 隐藏 Quiet", "Afficher / masquer Quiet"),
     ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Modifiez d’abord le raccourci global Afficher / masquer Quiet"),
+    ("算式预览", "Aperçu des calculs"),
+    ("在算式后面打一个等号，用灰字显示结果；按 Tab 把它写进正文。灰字不算正文，不会被保存、复制或导出。", "Tapez = après une expression pour voir le résultat en gris ; Tab l'écrit dans le texte. Le gris ne fait pas partie de la note : il n'est ni enregistré, ni copié, ni exporté."),
+    ("允许 x、×、÷ 作乘除号", "Autoriser x, × et ÷ comme opérateurs"),
+    ("打开后 `3.14x100`、`6÷2` 都能算；关闭时只识别 * / ^ + - 和括号。", "Activé, `3.14x100` et `6÷2` sont aussi des calculs ; désactivé, seuls * / ^ + - et les parenthèses le sont."),
+    ("数字写法", "Écriture des nombres"),
+    ("算式预览里的千分位与小数点，不影响数据表；上屏的文字与预览一致。", "Séparateur de milliers et virgule décimale de l'aperçu ; sans effet sur les tableaux de données. Ce que Tab écrit correspond à l'aperçu."),
+    ("不使用（1234.5）", "Aucun (1234.5)"),
+    ("英美式（1,234.5）", "Anglais (1,234.5)"),
+    ("欧陆式（1.234,5）", "Européen (1.234,5)"),
 ];

@@ -729,6 +729,7 @@ impl Render for TextField {
             fit_content: false,
             inert: false,
             marked: self.marked8(),
+            ghost: None,
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             block_caret: false,
