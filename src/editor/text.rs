@@ -46,9 +46,35 @@ pub struct TextLayout {
     pub eqs: Vec<(usize, Bounds<Pixels>)>,
     /// 按钮: byte offset and window bounds of the button box.
     pub buttons: Vec<(usize, Bounds<Pixels>)>,
+    /// 算式预览: the caret (`at`, a model offset) and the result's byte length
+    /// in the shaped text, where its bytes sit instead of being painted. Every
+    /// model offset goes through `to_disp` / `from_disp` on its way in or out.
+    pub ghost: Option<(usize, usize)>,
+}
+
+/// 算式预览: shaped-text offset of model offset `i` (the grey result sits at `at`).
+fn to_disp(ghost: Option<(usize, usize)>, i: usize) -> usize {
+    match ghost {
+        Some((at, n)) if i > at => i + n,
+        _ => i,
+    }
+}
+
+/// Model offset of shaped-text offset `j`; anywhere inside the result is the
+/// caret's own `at` (nothing has a byte of its own there).
+fn from_disp(ghost: Option<(usize, usize)>, j: usize) -> usize {
+    match ghost {
+        Some((at, n)) if j > at + n => j - n,
+        Some((at, _)) if j > at => at,
+        _ => j,
+    }
 }
 
 impl TextLayout {
+    fn to_disp(&self, i: usize) -> usize { to_disp(self.ghost, i) }
+
+    fn from_disp(&self, j: usize) -> usize { from_disp(self.ghost, j) }
+
     /// Wrapped rows per hard line.
     pub fn rows_per_line(&self) -> Vec<usize> {
         let mut v = vec![0; self.rows.last().map_or(0, |r| r.hard + 1)];
@@ -90,7 +116,7 @@ impl TextLayout {
     /// row `r`. Right-to-left glyphs come in visual order (see `bidi`).
     fn x_in_row(&self, r: &Row, index: usize) -> Pixels {
         let (start, line) = &self.lines[r.hard];
-        let i = index.saturating_sub(*start);
+        let i = self.to_disp(index).saturating_sub(*start);
         let l = &line.unwrapped_layout;
         if bidi::has_rtl(&line.text) && let Some(x) = bidi::x_for_index(l, &line.text, r.x0..r.x1, i) {
             return x;
@@ -177,7 +203,7 @@ impl TextLayout {
         let x = window_x - self.bounds.left() - r.align_dx + r.x0;
         let l = &line.unwrapped_layout;
         let rtl = if bidi::has_rtl(&line.text) { bidi::index_for_x(l, &line.text, r.x0..r.x1, x) } else { None };
-        let ix = (start + rtl.unwrap_or_else(|| l.closest_index_for_x(x.max(px(0.))))).clamp(r.range.start, r.range.end);
+        let ix = self.from_disp(start + rtl.unwrap_or_else(|| l.closest_index_for_x(x.max(px(0.))))).clamp(r.range.start, r.range.end);
         (ix, self.row_wraps(ri) && ix == r.range.end)
     }
 
@@ -202,7 +228,7 @@ impl TextLayout {
             // row, and the line ends on its left.
             if bidi::has_rtl(&line.text) {
                 let l = &line.unwrapped_layout;
-                let mut parts = bidi::ranges_for(l, &line.text, r.x0..r.x1, a - start..b - start);
+                let mut parts = bidi::ranges_for(l, &line.text, r.x0..r.x1, self.to_disp(a) - start..self.to_disp(b) - start);
                 if parts.is_empty() {
                     let x = self.x_in_row(r, a);
                     parts.push((x, x));
@@ -219,8 +245,8 @@ impl TextLayout {
                 out.extend(parts.into_iter().map(|(xa, xb)| rect(xa, xb)));
                 continue;
             }
-            let xa = line.unwrapped_layout.x_for_index(a - start);
-            let mut xb = line.unwrapped_layout.x_for_index(b - start);
+            let xa = line.unwrapped_layout.x_for_index(self.to_disp(a) - start);
+            let mut xb = line.unwrapped_layout.x_for_index(self.to_disp(b) - start);
             if range.end > r.range.end && last_of_hard {
                 xb += px(5.);
             }
@@ -364,8 +390,9 @@ pub struct RichTextElement {
     /// at the start of the row below (both are the same text offset).
     pub caret_row_end: bool,
     pub marked: Option<Range<usize>>,
-    /// 算式预览: where the grey result sits and what it says. Painted only — it
-    /// is not in the text, so nothing selects, copies, saves or exports it.
+    /// 算式预览: where the grey result sits and what it says. Its bytes are laid
+    /// into the shaped text (so it wraps like text), never into the model:
+    /// nothing selects, copies, saves or exports it.
     pub ghost: Option<(usize, SharedString)>,
     pub cache: LayoutCache,
     pub show_caret: bool,
@@ -402,6 +429,8 @@ pub struct Prepared {
     /// The longest line, the width of a `fit_content` element.
     width: Pixels,
     eqs: Vec<Rc<EqGeom>>,
+    /// The shaped text holds the result at this model offset, this many bytes.
+    ghost: Option<(usize, usize)>,
 }
 
 /// The equation box is `vertical-align: middle`: its centre sits this
@@ -934,6 +963,39 @@ pub fn build_runs(
     runs
 }
 
+/// 算式预览: the model offset and byte length the grey result takes in the
+/// shaped text, when it may be laid in. `None` inside right-to-left text (the
+/// bidi helpers answer in byte order there, see `bidi`) and before an inline
+/// object (its stand-in would have to move with the result).
+fn ghost_span(text: &RichText, ghost: Option<&(usize, SharedString)>) -> Option<(usize, usize)> {
+    let (at, g) = ghost?;
+    let t = &text.text;
+    (!g.is_empty() && !t.is_empty() && *at <= t.len() && t.is_char_boundary(*at) && !t[*at..].starts_with('\u{fffc}') && !bidi::has_rtl(t)).then(|| (*at, g.len()))
+}
+
+/// Puts `run` into `runs` at byte `at`, splitting the run it lands in: the runs
+/// must still cover the whole line (GPUI warns otherwise).
+fn insert_run(runs: &mut Vec<TextRun>, at: usize, run: TextRun) {
+    let mut off = 0;
+    for i in 0..runs.len() {
+        if at == off {
+            runs.insert(i, run);
+            return;
+        }
+        let end = off + runs[i].len;
+        if at < end {
+            let mut tail = runs[i].clone();
+            runs[i].len = at - off;
+            tail.len = end - at;
+            runs.insert(i + 1, run);
+            runs.insert(i + 2, tail);
+            return;
+        }
+        off = end;
+    }
+    runs.push(run);
+}
+
 impl Element for RichTextElement {
     type RequestLayoutState = Rc<RefCell<Option<Prepared>>>;
     type PrepaintState = Prepaint;
@@ -969,6 +1031,8 @@ impl Element for RichTextElement {
             (ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs()))
         });
         let mut eq_src: Vec<(usize, ObjSrc)> = vec![];
+        // 算式预览: laid into the shaped text at the caret, so it wraps like text.
+        let ghost = ghost_span(&self.text, self.ghost.as_ref());
         let (text, runs) = if self.text.is_empty() {
             match &self.placeholder {
                 Some(ph) => {
@@ -1016,15 +1080,22 @@ impl Element for RichTextElement {
                     }
                 }
             }
+            // Model offset -> the same offset in the shaped text (see `to_disp`).
+            let disp = |ix: usize| to_disp(ghost, ix);
+            if let (Some((at, n)), Some((_, g))) = (ghost, self.ghost.as_ref()) {
+                text.insert_str(at, g.as_str());
+                let run = TextRun { len: n, font: font_for(&self.spec, &Marks::default()), color: Theme::text_placeholder(), background_color: None, underline: None, strikethrough: None };
+                insert_run(&mut runs, at, run);
+            }
             if !eq_src.is_empty() {
                 // Shape each equation as an invisible stand-in of the same
                 // UTF-8 length, widened to the equation's box afterwards.
                 for (ix, _) in &eq_src {
-                    text.replace_range(*ix..*ix + 3, EQ_STAND_IN);
+                    text.replace_range(disp(*ix)..disp(*ix) + 3, EQ_STAND_IN);
                 }
                 let mut off = 0;
                 for run in &mut runs {
-                    if eq_src.iter().any(|(ix, _)| *ix >= off && *ix < off + run.len) {
+                    if eq_src.iter().any(|(ix, _)| disp(*ix) >= off && disp(*ix) < off + run.len) {
                         run.color = transparent_black();
                         run.background_color = None;
                         run.underline = None;
@@ -1089,12 +1160,15 @@ impl Element for RichTextElement {
             let mut w = px(0.);
             for mut l in lines.drain(..) {
                 let len = l.len();
-                let line_eqs: Vec<&EqGeom> = eqs.iter().map(|e| &**e).filter(|e| e.ix >= start && e.ix < start + len).collect();
+                // The result, when it sits in this hard line, as a byte range of the line.
+                let line_ghost = ghost.filter(|(at, n)| *at >= start && *at + *n <= start + len).map(|(at, n)| at - start..at - start + n);
+                let line_eqs: Vec<(usize, &EqGeom)> =
+                    eqs.iter().filter_map(|e| { let d = to_disp(ghost, e.ix); (d >= start && d < start + len).then(|| (d - start, &**e)) }).collect();
                 if let Some(b) = &breaks {
                     let rows = b(&l.text);
                     break_line(&mut l, &rows);
                 } else if custom {
-                    adjust_line(&mut l, spacing, &line_eqs, start, wrap_width, justify);
+                    adjust_line(&mut l, spacing, &line_eqs, wrap_width, justify, line_ghost);
                 }
                 let (ascent, descent) = metrics;
                 // A line in the text's font alone keeps its own (the same, to rounding).
@@ -1112,7 +1186,7 @@ impl Element for RichTextElement {
                 cuts.push(len + 1);
                 for c in cuts.windows(2) {
                     let (mut top, mut bottom) = (px(0.), line_height);
-                    for e in line_eqs.iter().filter(|e| e.ix - start >= c[0] && e.ix - start < c[1]) {
+                    for (_, e) in line_eqs.iter().filter(|(ix, _)| *ix >= c[0] && *ix < c[1]) {
                         if let Some([t, b]) = e.ext {
                             top = top.min(px(t));
                             bottom = bottom.max(px(b));
@@ -1132,7 +1206,7 @@ impl Element for RichTextElement {
             if out.is_empty() {
                 h = line_height;
             }
-            *st.borrow_mut() = Some(Prepared { lines: out, wrap_width, line_height, rows, height: h, width: w, eqs });
+            *st.borrow_mut() = Some(Prepared { lines: out, wrap_width, line_height, rows, height: h, width: w, eqs, ghost });
             size(known.width.unwrap_or(w), h)
         });
         (layout_id, state)
@@ -1149,11 +1223,12 @@ impl Element for RichTextElement {
     ) -> Self::PrepaintState {
         let bounds = self.spec.shifted(bounds);
         let Some(p) = state.borrow_mut().take() else { return Prepaint { placed: vec![], sx: px(0.) } };
+        let ghost = p.ghost;
         // Single-line fields scroll horizontally; wrapped ones never do.
         let sx = match &self.scroll {
             Some(cell) if !self.spec.wrap && p.lines.len() == 1 => {
                 let (start, line) = &p.lines[0];
-                let i = self.caret.unwrap_or(0).saturating_sub(*start);
+                let i = to_disp(ghost, self.caret.unwrap_or(0)).saturating_sub(*start);
                 let l = &line.unwrapped_layout;
                 let rtl = if bidi::has_rtl(&line.text) { bidi::x_for_index(l, &line.text, px(0.)..l.width, i) } else { None };
                 let caret_x = rtl.unwrap_or_else(|| l.x_for_index(i));
@@ -1191,13 +1266,13 @@ impl Element for RichTextElement {
                     Align::Center => ((bounds.size.width - width) / 2.).max(px(0.)),
                     Align::Right => (bounds.size.width - width).max(px(0.)),
                 };
-                let (ra, rb) = if showing_placeholder { (0, 0) } else { (start + a, start + b) };
+                let (ra, rb) = if showing_placeholder { (0, 0) } else { (from_disp(ghost, start + a), from_disp(ghost, start + b)) };
                 let (h, base_dy) = heights.next().copied().unwrap_or((lh, px(0.)));
                 rows.push(Row { range: ra..rb, hard: hi, y, h, base_dy, x0: xa, x1: xb, align_dx });
                 y += h;
             }
         }
-        let mut layout = TextLayout { bounds: Bounds::new(text_origin, bounds.size), lines: p.lines, rows, line_height: lh, mono: self.spec.mono, eqs: vec![], buttons: vec![] };
+        let mut layout = TextLayout { bounds: Bounds::new(text_origin, bounds.size), lines: p.lines, rows, line_height: lh, mono: self.spec.mono, eqs: vec![], buttons: vec![], ghost };
         let mut placed = vec![];
         for e in p.eqs {
             let ri = layout.row_for(e.ix);
@@ -1333,22 +1408,6 @@ impl Element for RichTextElement {
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             let _ = line.paint_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
-        }
-        // 算式预览: the result of the equation ending at the caret, in the
-        // placeholder grey. Painted rather than laid out (the caret ends its
-        // line, so it covers no text) and kept inside the text column.
-        if let Some((at, ghost)) = &self.ghost
-            && !self.text.is_empty()
-        {
-            let p = layout.position_for(*at);
-            let font = font_for(&self.spec, &Marks::default());
-            let run = TextRun { len: ghost.len(), font, color: Theme::text_placeholder(), background_color: None, underline: None, strikethrough: None };
-            let line = window.text_system().shape_line(ghost.clone(), px(self.spec.size), &[run], None);
-            let w = bounds.right() - p.x;
-            let clip = Bounds::new(point(bounds.left(), p.y), size(if w > px(0.) { w } else { px(0.) }, lh));
-            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                let _ = line.paint(p, lh, TextAlign::Left, None, window, cx);
-            });
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;
@@ -1605,8 +1664,9 @@ impl RichTextElement {
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
 /// adjusted positions. Justified lines then widen the gaps of every row but
-/// the last one.
-fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool) {
+/// the last one. `eqs` are (line byte offset, box); `ghost` is the 算式预览
+/// result's byte range in the line, kept whole by `wrap_spaced`.
+fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[(usize, &EqGeom)], wrap_width: Option<Pixels>, justify: bool, ghost: Option<Range<usize>>) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
     let x_at = |ix: usize| {
@@ -1620,7 +1680,7 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
         shift[i] = acc;
         n += 1;
         acc += ls;
-        if let Some(e) = eqs.iter().find(|e| e.ix - start == i) {
+        if let Some((_, e)) = eqs.iter().find(|(ix, _)| *ix == i) {
             acc += px(e.adv) - (x_at(i + ch.len_utf8()) - x_at(i));
         }
     }
@@ -1650,8 +1710,8 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
         runs,
         len: src.len,
     };
-    let marks: Vec<(usize, bool)> = eqs.iter().map(|e| (e.ix - start, e.display)).collect();
-    let wraps = wrap_width.map(|w| wrap_spaced(&text, &layout, w, &marks)).unwrap_or_default();
+    let marks: Vec<(usize, bool)> = eqs.iter().map(|(ix, e)| (*ix, e.display)).collect();
+    let wraps = wrap_width.map(|w| wrap_spaced(&text, &layout, w, &marks, ghost.as_ref())).unwrap_or_default();
     let mut layout = layout;
     if justify && let Some(w) = wrap_width {
         justify_rows(&text, &mut layout, &wraps, w);
@@ -1816,7 +1876,9 @@ fn no_break_after(ch: char) -> bool {
 /// Greedy line breaking close to the browser's: after spaces and around CJK
 /// characters, keeping closing punctuation with what precedes it. Equations
 /// (`eqs`: offset, display) can break on both sides; display ones always do.
-pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)]) -> Vec<WrapBoundary> {
+/// `ghost` is one object too: the 算式预览 result breaks where the text around
+/// it allows, and never inside itself.
+pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)], ghost: Option<&Range<usize>>) -> Vec<WrapBoundary> {
     let glyphs: Vec<(usize, usize, usize, Pixels)> = layout
         .runs
         .iter()
@@ -1826,9 +1888,20 @@ pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &
     let mut out = vec![];
     let mut row_start = 0;
     let mut last_break: Option<usize> = None;
+    let mut ghost_start: Option<usize> = None;
     for k in 0..glyphs.len() {
         let ix = glyphs[k].2;
         let ch = text[ix..].chars().next().unwrap_or(' ');
+        // The result's first byte and the rest of it. Its first byte keeps the
+        // text's own rule (so a preview wraps as the committed number will);
+        // from then on there is no break at all.
+        let (inside, first) = match ghost {
+            Some(g) => (g.start < ix && ix < g.end, ix == g.start),
+            None => (false, false),
+        };
+        if first {
+            ghost_start = Some(k);
+        }
         if k > row_start && glyphs[k - 1].2 != ix {
             let prev = text[..ix].chars().next_back().unwrap_or(' ');
             let prev_ix = glyphs[k - 1].2;
@@ -1840,18 +1913,24 @@ pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &
                 last_break = None;
                 continue;
             }
-            let breakable = if eq_here.is_some() || eq_prev.is_some() {
-                !ch.is_whitespace() && !no_break_before(ch)
-            } else {
-                can_break(prev, ch)
-            };
-            if breakable {
-                last_break = Some(k);
+            // The result is text: it keeps whatever breaks the text around it
+            // allows, and none inside itself.
+            if !inside {
+                let breakable = if eq_here.is_some() || eq_prev.is_some() {
+                    !ch.is_whitespace() && !no_break_before(ch)
+                } else {
+                    can_break(prev, ch)
+                };
+                if breakable {
+                    last_break = Some(k);
+                }
             }
         }
         let end = glyphs.get(k + 1).map(|g| g.3).unwrap_or(layout.width);
         if k > row_start && !ch.is_whitespace() && end - glyphs[row_start].3 > width {
-            let b = last_break.filter(|&b| b > row_start).unwrap_or(k);
+            // Never inside the result: the whole of it moves down a row (unless
+            // it is wider than a row, which no break can mend).
+            let b = last_break.filter(|&b| b > row_start).or_else(|| ghost_start.filter(|&g| inside && g > row_start)).unwrap_or(k);
             out.push(WrapBoundary { run_ix: glyphs[b].0, glyph_ix: glyphs[b].1 });
             row_start = b;
             last_break = None;
@@ -1912,6 +1991,92 @@ mod wrap_tests {
         assert_eq!(breaks("你好世界"), [1, 2, 3]);
         assert_eq!(breaks("中文。한국어"), [1, 3], "Chinese still breaks, but not before closing punctuation");
         assert_eq!(breaks("Hello world"), [6]);
+    }
+}
+
+#[cfg(test)]
+mod ghost_tests {
+    use super::{from_disp, to_disp, wrap_spaced};
+    use gpui::{point, px, FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+
+    /// The model text's offsets with the result "12" at 3 of "ab=cd": the
+    /// shaped text reads "ab=12cd".
+    #[test]
+    fn offsets_map_around_the_result() {
+        let g = Some((3, 2));
+        assert_eq!((0..=3).map(|i| to_disp(g, i)).collect::<Vec<_>>(), [0, 1, 2, 3], "before the result nothing moves");
+        assert_eq!((4..=5).map(|i| to_disp(g, i)).collect::<Vec<_>>(), [6, 7], "after it, two bytes later");
+        assert_eq!((0..=3).map(|j| from_disp(g, j)).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!((4..=5).map(|j| from_disp(g, j)).collect::<Vec<_>>(), [3, 3], "inside it is the caret's own offset");
+        assert_eq!((6..=7).map(|j| from_disp(g, j)).collect::<Vec<_>>(), [4, 5]);
+        for i in 0..=5 {
+            assert_eq!(from_disp(g, to_disp(g, i)), i);
+        }
+        // The end of the result is the caret too, so the two edges meet.
+        assert_eq!(from_disp(g, 5), 3);
+        assert_eq!(from_disp(None, 5), 5, "no result: offsets are themselves");
+    }
+
+    /// One 10px glyph per char.
+    fn line(text: &str) -> LineLayout {
+        let glyphs = text.char_indices().enumerate().map(|(n, (i, _))| ShapedGlyph {
+            id: GlyphId(0),
+            position: point(px(n as f32 * 10.), px(0.)),
+            index: i,
+            is_emoji: false,
+        }).collect();
+        LineLayout { font_size: px(15.), width: px(text.chars().count() as f32 * 10.), ascent: px(12.), descent: px(3.), runs: vec![ShapedRun { font_id: FontId(0), glyphs }], len: text.len() }
+    }
+
+    fn wraps(text: &str, width: f32, ghost: std::ops::Range<usize>) -> Vec<usize> {
+        wrap_spaced(text, &line(text), px(width), &[], Some(&ghost)).into_iter().map(|b| b.glyph_ix).collect()
+    }
+
+    /// The result is one object: a row that runs out of room inside it moves
+    /// all of it down a row instead of cutting it.
+    #[test]
+    fn the_result_is_never_cut_inside() {
+        // "ab 345678" at 60px: room for "ab " and, on the next row, the six digits.
+        assert_eq!(wraps("ab 345678", 60., 3..9), [3]);
+        // "ab cde 3456" at 50px: "ab " then "cde " then the result, which needs
+        // a row of its own: an earlier break is not good enough.
+        assert_eq!(wraps("ab cde 3456", 50., 7..11), [3, 7]);
+        // No space before it: the break lands at its first byte, not in it.
+        assert_eq!(wraps("abcdef", 50., 2..6), [2]);
+        // It brings no break of its own: the equation and the result move to the
+        // next row together, exactly as the committed number would.
+        assert_eq!(wraps("abc 3*4=314", 100., 8..11), [4]);
+        // A result wider than the row is the only case it is cut through.
+        assert_eq!(wraps("ab 345678", 40., 3..9), [3, 7]);
+    }
+/// The result's run splits the run it lands in, so the runs still cover
+    /// every byte of the shaped line (GPUI warns otherwise).
+    #[test]
+    fn the_result_run_covers_the_whole_string() {
+        let run = |len: usize| gpui::TextRun {
+            len,
+            font: gpui::font("Test"),
+            color: gpui::transparent_black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let lens = |runs: &[gpui::TextRun]| runs.iter().map(|r| r.len).collect::<Vec<_>>();
+        let (mut runs, at) = (vec![run(3), run(4)], 5);
+        super::insert_run(&mut runs, at, run(2));
+        assert_eq!(lens(&runs), [3, 2, 2, 2], "inside the second run");
+        let (mut runs, at) = (vec![run(3), run(4)], 3);
+        super::insert_run(&mut runs, at, run(2));
+        assert_eq!(lens(&runs), [3, 2, 4], "at a boundary, after the first");
+        let (mut runs, at) = (vec![run(3), run(4)], 0);
+        super::insert_run(&mut runs, at, run(2));
+        assert_eq!(lens(&runs), [2, 3, 4], "before everything");
+        let (mut runs, at) = (vec![run(3), run(4)], 7);
+        super::insert_run(&mut runs, at, run(2));
+        assert_eq!(lens(&runs), [3, 4, 2], "at the end of the line");
+        let (mut runs, at) = (vec![], 0);
+        super::insert_run(&mut runs, at, run(2));
+        assert_eq!(lens(&runs), [2], "an empty line");
     }
 }
 

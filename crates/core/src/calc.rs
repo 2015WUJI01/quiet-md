@@ -1,8 +1,9 @@
 //! 算式预览: the arithmetic a note can do in place. With the caret right after
-//! a `=` that ends an equation (`3.14*100=`), the editor shows the result as
-//! grey text; Tab writes it in. The rules live here, pure and free of GPUI:
-//! which characters count as an equation, how a result is written, and when
-//! there is no result at all. The grey glyphs and the Tab key live in the UI.
+//! a `=` at the end of an equation (`3.14*100=`), the editor shows the result
+//! as grey text laid into the line; Tab writes it in. The rules live here, pure
+//! and free of GPUI: which characters count as an equation, how a result is
+//! written, and when there is no result at all. The grey glyphs and the Tab key
+//! live in the UI.
 //!
 //! Arithmetic itself is the data tables' 公式 language (`table::formula`), so
 //! `2^3^2`, `-2^2` and `1/3` mean the same thing in a note and in a table. What
@@ -61,19 +62,13 @@ pub struct Preview {
 
 /// The preview for `text` with the caret at `caret`, when `text[..caret]` ends
 /// with `=` and the equation before it can be computed. `None` otherwise: no
-/// equation, nothing computable, or a place a preview may not be shown (the
-/// caret must end its line, so painted grey glyphs never cover text).
+/// equation, nothing computable.
 pub fn preview(text: &str, caret: usize, options: Options) -> Option<Preview> {
     if caret > text.len() || !text.is_char_boundary(caret) {
         return None;
     }
     // The equation's `=`: the character right before the caret, an ASCII one.
     let before = text[..caret].strip_suffix('=')?;
-    // Nothing but blanks after the caret on its line (the ghost is painted, not
-    // laid out: it must not sit over other text).
-    if !text[caret..].split('\n').next().unwrap_or("").chars().all(|c| c == ' ' || c == '\t' || c == '\r') {
-        return None;
-    }
     let start = scan(before, options)?;
     let source = normalize(&before[start..], options)?;
     // A bare number (`123=`) is not an equation: one operator with things on
@@ -278,14 +273,15 @@ mod tests {
     }
 
     #[test]
-    fn only_at_the_end_of_its_line() {
+    fn anywhere_on_its_line() {
         let text = "3*4=";
         assert_eq!(preview(text, 4, english()).map(|p| p.text), Some("12".into()));
         assert_eq!(preview(text, 3, english()), None, "the caret is before the =");
         assert_eq!(preview("3*4= ", 5, english()), None, "a space, then the caret");
-        assert_eq!(preview("3*4=元", 5, english()), None, "text after the caret");
-        assert_eq!(preview("3*4=12", 4, english()), None, "text after the caret");
+        assert_eq!(preview("3*4=元", 4, english()).map(|p| p.text), Some("12".into()), "text after the caret");
+        assert_eq!(preview("3*4=12", 4, english()).map(|p| p.text), Some("12".into()), "text after the caret");
         assert_eq!(preview("3*4=12", 6, english()), None, "a result already written in is text");
+        assert_eq!(preview("买3*4=元", 7, english()).map(|p| p.text), Some("12".into()), "prose either side");
         assert_eq!(preview("3*4=\n5*5=", 9, english()).map(|p| p.text), Some("25".into()));
         assert_eq!(preview("3*4=\n5*5=", 4, english()).map(|p| p.text), Some("12".into()));
     }

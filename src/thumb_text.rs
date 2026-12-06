@@ -66,7 +66,7 @@ fn widen(line: &mut WrappedLine, equations: &[Rc<Equation>], start: usize, width
     }).collect() }).collect();
     let layout = LineLayout { font_size: src.font_size, width: src.width + extra, ascent: src.ascent, descent: src.descent, runs, len: src.len };
     let marks: Vec<_> = equations.iter().filter(|e| e.ix >= start && e.ix < start + line.len()).map(|e| (e.ix - start, e.display)).collect();
-    let boundaries = wrap_spaced(&line.text, &layout, width, &marks);
+    let boundaries = wrap_spaced(&line.text, &layout, width, &marks, None);
     let target: &mut Arc<WrappedLineLayout> = line;
     *target = Arc::new(WrappedLineLayout { unwrapped_layout: Arc::new(layout), wrap_boundaries: boundaries.into(), wrap_width: Some(width) });
 }

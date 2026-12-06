@@ -2094,9 +2094,28 @@ impl Editor {
         if core.is_code(h.block) || text.marks_at(h.offset).code {
             return None;
         }
+        // The result is laid into the shaped text, and two places cannot hold it
+        // (see `text::ghost_span`): a block with right-to-left text, whose bidi
+        // helpers answer in byte order, and a caret right before an inline
+        // object, whose stand-in would have to move with the result. Tab must
+        // never write in what was not shown, so the display and the key agree here.
+        if super::bidi::has_rtl(&text.text) || text.text[h.offset..].starts_with('\u{fffc}') {
+            return None;
+        }
         let options = fdl_core::calc::Options { lenient: crate::settings::calc_lenient(), numbers: crate::settings::calc_numbers() };
         let p = fdl_core::calc::preview(&text.text, h.offset, options)?;
         Some((h.block, p.at, p.text))
+    }
+
+    /// 算式预览: the block whose grey result is laid into its text, and what it
+    /// says. Its bytes change no model length, which is all `hash_block` sees,
+    /// so the row needs this to be re-measured when the result appears,
+    /// changes or wraps.
+    pub(super) fn ghost_nonce(&self, focused: bool) -> Option<(BlockId, u64)> {
+        let (id, at, text) = self.calc_preview(focused)?;
+        let mut h = rustc_hash::FxHasher::default();
+        std::hash::Hash::hash(&(at, &text), &mut h);
+        Some((id, std::hash::Hasher::finish(&h) | 1))
     }
 
     fn on_tab(&mut self, _: &k::Tab, window: &mut Window, cx: &mut Context<Self>) {
